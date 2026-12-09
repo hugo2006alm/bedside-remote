@@ -1,0 +1,31 @@
+{
+  "name": "Bedside Remote",
+  "identifier": "com.bedside.remote.source",
+  "subtitle": "Control your Windows PC from iPhone",
+  "description": "Development builds for SideStore. Pair with the Bedside Remote Windows agent.",
+  "website": "https://github.com/hugo2006alm/bedside-remote",
+  "iconURL": "https://raw.githubusercontent.com/hugo2006alm/bedside-remote/sidestore/assets/brand/icon-512.png",
+  "apps": [
+    {
+      "name": "Bedside Remote",
+      "bundleIdentifier": "com.bedside.remote",
+      "developerName": "hugo2006alm",
+      "subtitle": "Windows touchpad and media remote",
+      "localizedDescription": "Control Windows input and compatible YouTube and Netflix browser sessions over your local network.",
+      "iconURL": "https://raw.githubusercontent.com/hugo2006alm/bedside-remote/sidestore/assets/brand/icon-512.png",
+      "versions": [
+        {
+          "version": "0.4.0",
+          "buildVersion": "30",
+          "date": "2026-12-09T17:03:12Z",
+          "localizedDescription": "Bedside Remote 0.4.0-alpha.1. Release notes: https://github.com/hugo2006alm/bedside-remote/releases/tag/v0.4.0-alpha.1",
+          "downloadURL": "https://github.com/hugo2006alm/bedside-remote/releases/download/v0.4.0-alpha.1/bedside-remote-ios-v0.4.0-alpha.1-arm64-sideload.ipa",
+          "size": 426549,
+          "sha256": "34951cd4d5838cd4ff9be41ce3c70933482be49798761cb4a9a72caba1256720",
+          "minOSVersion": "17.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
