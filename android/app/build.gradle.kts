@@ -41,12 +41,13 @@ android {
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
-val copyProjectLicense by tasks.registering(Copy::class) {
+val generatedLicenseAssets = layout.buildDirectory.dir("generated/projectLicense").get().asFile
+val copyProjectLicense = tasks.register<Copy>("copyProjectLicense") {
     from(rootProject.file("../LICENSE"))
-    into(layout.buildDirectory.dir("generated/projectLicense/licenses"))
+    into(generatedLicenseAssets.resolve("licenses"))
     rename { "BedsideRemote-MIT.txt" }
 }
-android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/projectLicense"))
+android.sourceSets.getByName("main").assets.directories.add(generatedLicenseAssets.path)
 tasks.named("preBuild").configure { dependsOn(copyProjectLicense) }
 
 spotless { kotlin { target("src/**/*.kt"); ktfmt("0.54").kotlinlangStyle() } }
