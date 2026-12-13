@@ -34,3 +34,17 @@ test('manual recovery skips an externally consumed AMO version without accepting
   for (const version of ['0.2.0-alpha.1', 'v0.2.2-alpha.1', 'invalid', '0.1.9', '00.2.2-alpha.1', '0.2.2-alpha.01'])
     assert.throws(() => overrideRelease(result, version));
 });
+
+test('squashed Dependabot build updates do not publish or consume a signing version', () => {
+  const tags = ['v0.4.0-alpha.1'];
+  const messages = [
+    'build(deps): update Android tooling (#30)',
+    'build(deps-dev): bump jsdom from 31.0.0 to 31.0.1 in /browser-extension (#34)\n\nSigned-off-by: dependabot[bot] <support@github.com>',
+  ];
+  assert.deepEqual(calculateRelease(tags, messages), {
+    publish: false,
+    version: '0.4.0-alpha.1',
+    previous: 'v0.4.0-alpha.1',
+  });
+  assert.equal(calculateRelease(tags, [...messages, 'fix(input): preserve accents']).publish, true);
+});
