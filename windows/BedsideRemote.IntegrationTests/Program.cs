@@ -19,6 +19,7 @@ if (args is ["--wait-browser-handshake", var path] && Environment.GetEnvironment
         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
     await File.WriteAllTextAsync(path + ".ready", "Current-user fixture ready", deadline.Token);
     await nativePipe.WaitForConnectionAsync(deadline.Token);
+    await File.WriteAllTextAsync(path + ".connected", "Native host opened the current-user pipe", deadline.Token);
     var browserMessage = await NativeFrames.ReadAsync(nativePipe, deadline.Token) ?? throw new InvalidDataException("Browser disconnected.");
     var state = NativeProtocol.Parse(browserMessage);
     if (state.GetProperty("type").GetString() != "browser.state" || state.GetProperty("version").GetInt32() != 1)

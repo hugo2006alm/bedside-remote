@@ -57,6 +57,7 @@ const
 var
   CanSetStartup: Boolean;
   BrowserPage: TInputOptionWizardPage;
+  CompanionButton: TNewButton;
   BrowserPath: array[0..2] of String;
   BrowserName: array[0..2] of String;
 
@@ -121,6 +122,8 @@ begin
   BrowserPath[Index] := Path;
 end;
 
+procedure OpenSignedCompanion(Sender: TObject); forward;
+
 procedure InitializeWizard();
 var
   Help: String;
@@ -136,6 +139,13 @@ begin
   if BrowserPage.CheckListBox.Items.Count = 1 then
     BrowserPage.SubCaptionLabel.Caption := 'No supported Firefox or Zen installation was found.';
   BrowserPage.SelectedValueIndex := 0;
+  CompanionButton := TNewButton.Create(WizardForm);
+  CompanionButton.Parent := WizardForm;
+  CompanionButton.Caption := 'Open signed browser add-on';
+  CompanionButton.SetBounds(ScaleX(18), WizardForm.NextButton.Top, ScaleX(192), WizardForm.NextButton.Height);
+  CompanionButton.Anchors := [akLeft, akBottom];
+  CompanionButton.OnClick := @OpenSignedCompanion;
+  CompanionButton.Visible := False;
 end;
 
 function SelectedBrowser(): Integer;
@@ -148,20 +158,20 @@ procedure CurPageChanged(CurPageID: Integer);
 var
   Index: Integer;
 begin
-  if CurPageID <> wpFinished then exit;
+  if CompanionButton = nil then exit;
   Index := SelectedBrowser();
-  if Index > 0 then
-    WizardForm.FinishedLabel.Caption := 'Bedside Remote and the PC bridge are ready. Click Finish, then approve '
-      + 'the Bedside Remote add-on in ' + BrowserName[Index] + '. No extension is installed without browser approval.';
+  CompanionButton.Visible := (CurPageID = wpFinished) and (Index > 0);
+  if CompanionButton.Visible then
+    WizardForm.FinishedLabel.Caption := 'Bedside Remote and its PC bridge are installed. Open the signed add-on below, then choose Add in '
+      + BrowserName[Index] + '. If the browser shows a welcome screen first, finish it and use the same button again before you close Setup.';
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
+procedure OpenSignedCompanion(Sender: TObject);
 var
   Index, ResultCode: Integer;
   URL: String;
 begin
-  Result := True;
-  if (CurPageID <> wpFinished) or WizardSilent then exit;
+  if WizardSilent then exit;
   Index := SelectedBrowser();
   if Index <= 0 then exit;
   URL := 'https://github.com/hugo2006alm/bedside-remote/releases/download/' + CompanionTag

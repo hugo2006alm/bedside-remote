@@ -2,7 +2,7 @@
 
 The .NET 10 LTS WPF agent runs in the signed-in user's interactive session, with a notification-area icon. It needs neither a Windows Service nor administrator rights. Closing its window keeps remote control available; **Exit** in the notification-area menu stops it.
 
-Run the one Windows Setup. It installs the self-contained agent and registers the Firefox/Zen and Edge native bridges for the current Windows user. On first install, you can have Setup configure tray startup. For a release with a Mozilla-signed add-on, choose Firefox or Zen in Setup, then approve the add-on in the browser that opens after Finish. Setup does not install a browser, change the default browser, open developer mode, or add a browser policy. The Edge bridge remains for existing deployments; this Setup cannot install an Edge development add-on.
+Run the one Windows Setup. It installs the self-contained agent and registers the Firefox/Zen and Edge native bridges for the current Windows user. On first install, you can have Setup configure tray startup. For a release with a Mozilla-signed add-on, choose Firefox or Zen in Setup, then use **Open signed browser add-on** on the final Setup page and approve it in the browser. If a browser welcome screen appears, finish its official onboarding and retry the add-on button without rerunning the setup. Setup does not install a browser, change the default browser, open developer mode, or add a browser policy. The Edge bridge remains for existing deployments; this Setup cannot install an Edge development add-on.
 
 Expand **Preferences** to choose **Start after Windows sign-in** and **Start
 minimized** independently. The second checkbox hides the window in the tray at

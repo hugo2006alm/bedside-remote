@@ -7,7 +7,41 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) {
     throw 'This browser acceptance probe is intended only for an isolated GitHub Windows runner.'
 }
-Add-Type -AssemblyName UIAutomationTypes, UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes, UIAutomationClient, System.Drawing, System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class BedsideConsentPointer {
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    public static void Click(int x, int y) {
+        if (!SetCursorPos(x, y)) throw new InvalidOperationException("Could not place runner test pointer.");
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+}
+"@
+function Click-BrowserTestButton($Button) {
+    $bounds = $Button.Current.BoundingRectangle
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $x = [int]($bounds.Left + $bounds.Width / 2)
+    $y = [int]($bounds.Top + $bounds.Height / 2)
+    if ($bounds.IsEmpty -or -not $Button.Current.IsEnabled -or -not $screen.Contains($x, $y)) { throw 'Browser consent target is not visible on the isolated desktop.' }
+    [BedsideConsentPointer]::Click($x, $y)
+}
+function Save-DesktopEvidence([string]$Name) {
+    if (-not $EvidenceDirectory) { return }
+    New-Item -Path $EvidenceDirectory -ItemType Directory -Force | Out-Null
+    try {
+        $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $shot = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+        $graphics = [System.Drawing.Graphics]::FromImage($shot)
+        try {
+            $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $shot.Save((Join-Path $EvidenceDirectory $Name), [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally { $graphics.Dispose(); $shot.Dispose() }
+    } catch { Write-Output "Runner desktop capture was unavailable." }
+}
 $exeName = if ($Browser -eq 'Firefox') { 'firefox.exe' } else { 'zen.exe' }
 $folder = if ($Browser -eq 'Firefox') { 'Mozilla Firefox' } else { 'Zen Browser' }
 $exe = Join-Path (Join-Path $env:ProgramFiles $folder) $exeName
@@ -25,12 +59,14 @@ $prefs | Set-Content -LiteralPath (Join-Path $profile.FullName 'user.js') -Encod
 # The signed public predecessor uses the same canonical inline GitHub XPI flow.
 # Neither profile settings nor the probe change browser signature or install policies.
 $url = 'https://github.com/hugo2006alm/bedside-remote/releases/download/v0.5.1-alpha.1/bedside-remote-extension-v0.5.1-alpha.1.xpi'
-$p = Start-Process -FilePath $exe -ArgumentList @('-no-remote', '-new-instance', '-profile', ('"' + $profile.FullName + '"'), '-new-tab', ('"' + $url + '"')) -PassThru
+$profileArg = '"' + $profile.FullName + '"'
+$p = Start-Process -FilePath $exe -ArgumentList @('-new-instance', '-profile', $profileArg, '-new-tab', ('"' + $url + '"')) -PassThru
 try {
     $until = [DateTime]::UtcNow.AddSeconds(55)
     $found = $false
     $labels = @()
     $consents = 0
+    $firstRunAcknowledged = $false
     $diagnostic = [System.Collections.Generic.List[string]]::new()
     do {
         $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
@@ -54,12 +90,25 @@ try {
             } catch [System.Windows.Automation.ElementNotAvailableException] { }
         })
         $labels = @($elements | ForEach-Object { try { $_.Current.Name } catch [System.Windows.Automation.ElementNotAvailableException] {} })
+        if ($Browser -eq 'Firefox' -and -not $firstRunAcknowledged -and ($labels -contains 'Welcome to Firefox')) {
+            $continue = $elements | Where-Object { try { $_.Current.Name -ceq 'Continue' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false } } | Select-Object -First 1
+            if ($continue) {
+                Save-DesktopEvidence 'Firefox-first-run.png'
+                # Ordinary first-run control in the new disposable CI profile; never the owner's browser.
+                Click-BrowserTestButton $continue
+                $firstRunAcknowledged = $true
+                Start-Sleep -Seconds 2
+                Start-Process -FilePath $exe -ArgumentList @('-profile', $profileArg, '-new-tab', ('"' + $url + '"')) | Out-Null
+                continue
+            }
+        }
         $add = $elements | Where-Object { try { $_.Current.Name -ceq 'Add' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false } } | Select-Object -First 1
         if (($labels | Where-Object { $_ -match '(?i)add Bedside Remote' }) -and $add) {
+            Save-DesktopEvidence "$Browser-consent.png"
             if ($Browser -eq 'Zen') {
-                # This is the ordinary browser approval control in a disposable profile.
-                # Invoke it through accessibility just as a user would; no dev mode, policy or privileged browser API.
-                $add.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                # Click the visible, accessible Add button in this disposable profile.
+                # Do not use AddonManager, dev mode, or browser-policy overrides.
+                Click-BrowserTestButton $add
                 $consents++
             }
             $found = $true
@@ -73,16 +122,7 @@ try {
         $interesting = @($labels | Where-Object { $_ -match '(?i)Bedside|addon|add.on|install|add$|permission|continue|blocked|prevented' } | Select-Object -Unique -First 30)
         @("Profile test browser: $Browser; windows probed: $($diagnostic.Count); accessible labels: $($labels.Count)") +
             @($diagnostic) + $interesting | Set-Content -LiteralPath (Join-Path $EvidenceDirectory "$Browser-consent.txt") -Encoding utf8
-        try {
-            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $shot = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
-            $graphics = [System.Drawing.Graphics]::FromImage($shot)
-            try {
-                $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-                $shot.Save((Join-Path $EvidenceDirectory "$Browser-consent.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-            } finally { $graphics.Dispose(); $shot.Dispose() }
-        } catch { Write-Output "Runner desktop capture was unavailable." }
+        if (-not $found) { Save-DesktopEvidence "$Browser-blocked.png" }
     }
     if (-not $found) { throw "$Browser did not offer normal Add Bedside Remote consent for the signed XPI link." }
     "$Browser signed-companion prompt observed. Browser approval gestures performed: $consents."
@@ -96,6 +136,13 @@ try {
             }
             Start-Sleep -Milliseconds 250
         } while ([DateTime]::UtcNow -lt $until)
+        $extensions = Join-Path $profile.FullName 'extensions.json'
+        if (Test-Path -LiteralPath $extensions) {
+            (Get-Content -LiteralPath $extensions -Raw | ConvertFrom-Json).addons |
+                Where-Object id -eq 'bedside-remote@hugo2006alm' | Select-Object id,version,active,appDisabled |
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'Zen-installed-companion.json') -Encoding utf8
+        }
+        Save-DesktopEvidence 'Zen-after-add.png'
         if (-not (Test-Path -LiteralPath $success)) { throw 'Zen did not complete the installed native bridge handshake.' }
     }
 }
