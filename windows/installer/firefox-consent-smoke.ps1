@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Firefox', 'Zen')][string]$Browser = 'Firefox',
-    [string]$EvidenceDirectory
+    [string]$EvidenceDirectory,
+    [string]$FirefoxHandoffFile
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) {
@@ -59,14 +60,21 @@ $prefs | Set-Content -LiteralPath (Join-Path $profile.FullName 'user.js') -Encod
 # The signed public predecessor uses the same canonical inline GitHub XPI flow.
 # Neither profile settings nor the probe change browser signature or install policies.
 $url = 'https://github.com/hugo2006alm/bedside-remote/releases/download/v0.5.1-alpha.1/bedside-remote-extension-v0.5.1-alpha.1.xpi'
+$target = if ($Browser -eq 'Firefox') {
+    $file = (Resolve-Path -LiteralPath $FirefoxHandoffFile).ProviderPath
+    if (-not ([IO.File]::ReadAllText($file).Contains('href="' + $url + '"'))) { throw 'Installed Firefox page does not point to the exact signed release fixture.' }
+    $file
+} else { $url }
 $profileArg = '"' + $profile.FullName + '"'
-$p = Start-Process -FilePath $exe -ArgumentList @('-new-instance', '-profile', $profileArg, '-new-tab', ('"' + $url + '"')) -PassThru
+$p = Start-Process -FilePath $exe -ArgumentList @('-new-instance', '-profile', $profileArg, '-new-tab', ('"' + $target + '"')) -PassThru
 try {
     $until = [DateTime]::UtcNow.AddSeconds(55)
     $found = $false
     $labels = @()
     $consents = 0
     $firstRunAcknowledged = $false
+    $linkClicked = $false
+    $sourceApproved = $false
     $diagnostic = [System.Collections.Generic.List[string]]::new()
     do {
         $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
@@ -98,19 +106,41 @@ try {
                 Click-BrowserTestButton $continue
                 $firstRunAcknowledged = $true
                 Start-Sleep -Seconds 2
-                Start-Process -FilePath $exe -ArgumentList @('-profile', $profileArg, '-new-tab', ('"' + $url + '"')) | Out-Null
+                Start-Process -FilePath $exe -ArgumentList @('-profile', $profileArg, '-new-tab', ('"' + $target + '"')) | Out-Null
+                continue
+            }
+        }
+        if ($Browser -eq 'Firefox' -and -not $linkClicked) {
+            $link = $elements | Where-Object {
+                try { $_.Current.Name -ceq 'Add signed Bedside Remote add-on' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Hyperlink } catch { $false }
+            } | Select-Object -First 1
+            if ($link) {
+                Save-DesktopEvidence 'Firefox-setup-page.png'
+                Click-BrowserTestButton $link
+                $linkClicked = $true
+                Start-Sleep -Milliseconds 400
+                continue
+            }
+        }
+        if ($Browser -eq 'Firefox' -and $linkClicked -and -not $sourceApproved) {
+            $allow = $elements | Where-Object {
+                try { $_.Current.Name -ceq 'Continue to Installation' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false }
+            } | Select-Object -First 1
+            if ($allow) {
+                Save-DesktopEvidence 'Firefox-source-approval.png'
+                Click-BrowserTestButton $allow
+                $sourceApproved = $true
+                Start-Sleep -Milliseconds 400
                 continue
             }
         }
         $add = $elements | Where-Object { try { $_.Current.Name -ceq 'Add' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false } } | Select-Object -First 1
         if (($labels | Where-Object { $_ -match '(?i)add Bedside Remote' }) -and $add) {
             Save-DesktopEvidence "$Browser-consent.png"
-            if ($Browser -eq 'Zen') {
-                # Click the visible, accessible Add button in this disposable profile.
-                # Do not use AddonManager, dev mode, or browser-policy overrides.
-                Click-BrowserTestButton $add
-                $consents++
-            }
+            # Click the visible, accessible Add button in this disposable profile.
+            # Do not use AddonManager, dev mode, or browser-policy overrides.
+            Click-BrowserTestButton $add
+            $consents++
             $found = $true
             break
         }
@@ -126,8 +156,8 @@ try {
     }
     if (-not $found) { throw "$Browser did not offer normal Add Bedside Remote consent for the signed XPI link." }
     "$Browser signed-companion prompt observed. Browser approval gestures performed: $consents."
-    if ($Browser -eq 'Zen') {
-        $success = Join-Path $EvidenceDirectory 'zen-bridge.passed'
+    if ($EvidenceDirectory) {
+        $success = Join-Path $EvidenceDirectory "$Browser-bridge.passed"
         $until = [DateTime]::UtcNow.AddSeconds(18)
         do {
             if (Test-Path -LiteralPath $success) {
@@ -140,10 +170,10 @@ try {
         if (Test-Path -LiteralPath $extensions) {
             (Get-Content -LiteralPath $extensions -Raw | ConvertFrom-Json).addons |
                 Where-Object id -eq 'bedside-remote@hugo2006alm' | Select-Object id,version,active,appDisabled |
-                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'Zen-installed-companion.json') -Encoding utf8
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceDirectory "$Browser-installed-companion.json") -Encoding utf8
         }
-        Save-DesktopEvidence 'Zen-after-add.png'
-        if (-not (Test-Path -LiteralPath $success)) { throw 'Zen did not complete the installed native bridge handshake.' }
+        Save-DesktopEvidence "$Browser-after-add.png"
+        if (-not (Test-Path -LiteralPath $success)) { throw "$Browser did not complete the installed native bridge handshake." }
     }
 }
 finally {

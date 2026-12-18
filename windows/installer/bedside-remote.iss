@@ -35,6 +35,7 @@ UninstallDisplayIcon={app}\BedsideRemote.exe
 [Tasks]
 Name: "startup"; Description: "Start Bedside Remote in the tray after Windows sign-in"; GroupDescription: "First installation only:"; Flags: unchecked; Check: CanConfigureStartup
 [Files]
+Source: "firefox-setup.html"; Flags: dontcopy
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{group}\Bedside Remote"; Filename: "{app}\BedsideRemote.exe"
@@ -47,6 +48,7 @@ Filename: "{app}\BedsideRemote.exe"; Description: "Open Bedside Remote"; Flags: 
 [UninstallDelete]
 Type: files; Name: "{app}\native-host.json"
 Type: files; Name: "{app}\native-host-edge.json"
+Type: files; Name: "{app}\firefox-setup.html"
 [Code]
 const
   CompanionTag = '{#BrowserCompanionTag}';
@@ -122,6 +124,32 @@ begin
   BrowserPath[Index] := Path;
 end;
 
+function CompanionUrl(): String;
+begin
+  Result := 'https://github.com/hugo2006alm/bedside-remote/releases/download/' + CompanionTag
+    + '/bedside-remote-extension-' + CompanionTag + '.xpi';
+end;
+
+procedure PrepareFirefoxHandoff();
+var
+  Lines: TArrayOfString;
+  Line: Integer;
+  Replacements: Integer;
+  Text: String;
+begin
+  ExtractTemporaryFile('firefox-setup.html');
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\firefox-setup.html'), Lines) then
+    RaiseException('Could not read the Firefox setup page.');
+  Replacements := 0;
+  for Line := 0 to GetArrayLength(Lines) - 1 do begin
+    Text := Lines[Line];
+    Replacements := Replacements + StringChangeEx(Text, '@BEDSIDE_SIGNED_XPI@', CompanionUrl(), True);
+    Lines[Line] := Text;
+  end;
+  if (Replacements <> 1) or not SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\firefox-setup.html'), Lines, False) then
+    RaiseException('Could not prepare the signed Firefox setup page.');
+end;
+
 procedure OpenSignedCompanion(Sender: TObject); forward;
 
 procedure InitializeWizard();
@@ -161,9 +189,13 @@ begin
   if CompanionButton = nil then exit;
   Index := SelectedBrowser();
   CompanionButton.Visible := (CurPageID = wpFinished) and (Index > 0);
-  if CompanionButton.Visible then
-    WizardForm.FinishedLabel.Caption := 'Bedside Remote and its PC bridge are installed. Open the signed add-on below, then choose Add in '
-      + BrowserName[Index] + '. If the browser shows a welcome screen first, finish it and use the same button again before you close Setup.';
+  if CompanionButton.Visible then begin
+    if BrowserName[Index] = 'Firefox' then
+      WizardForm.FinishedLabel.Caption := 'Bedside Remote and its PC bridge are installed. Open the Firefox add-on page below, use its signed link, then confirm in Firefox. If you see a welcome screen, finish it first.'
+    else
+      WizardForm.FinishedLabel.Caption := 'Bedside Remote and its PC bridge are installed. Open the signed add-on below, then choose Add in '
+        + BrowserName[Index] + '. If the browser shows a welcome screen first, finish it and use the same button again before you close Setup.';
+  end;
 end;
 
 procedure OpenSignedCompanion(Sender: TObject);
@@ -174,8 +206,9 @@ begin
   if WizardSilent then exit;
   Index := SelectedBrowser();
   if Index <= 0 then exit;
-  URL := 'https://github.com/hugo2006alm/bedside-remote/releases/download/' + CompanionTag
-    + '/bedside-remote-extension-' + CompanionTag + '.xpi';
+  if BrowserName[Index] = 'Firefox' then
+    URL := ExpandConstant('{app}\firefox-setup.html')
+  else URL := CompanionUrl();
   if not ExecAsOriginalUser(BrowserPath[Index], '-new-tab "' + URL + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then begin
     Log('Could not launch the selected browser. System error: ' + IntToStr(ResultCode));
     MsgBox('The PC setup is complete, but Setup could not open ' + BrowserName[Index] +
@@ -204,6 +237,7 @@ begin
     Lines[0] := '{"name":"com.bedside.remote","description":"Bedside Remote Edge bridge","path":"' + JsonPath(ExpandConstant('{app}\BedsideRemote.exe')) + '","type":"stdio","allowed_origins":["chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/"]}';
     if not SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\native-host-edge.json'), Lines, False) then
       RaiseException('Could not register the Edge integration manifest.');
+    if CompanionTag <> '' then PrepareFirefoxHandoff();
     if CanSetStartup and WizardIsTaskSelected('startup') then begin
       if not ExecAsOriginalUser(ExpandConstant('{app}\BedsideRemote.exe'), '--setup-enable-startup',
         '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then begin
