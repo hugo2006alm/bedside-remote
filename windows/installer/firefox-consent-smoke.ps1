@@ -18,17 +18,46 @@ public static class BedsideConsentPointer {
     public static void Click(int x, int y) {
         if (!SetCursorPos(x, y)) throw new InvalidOperationException("Could not place runner test pointer.");
         mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(65);
         mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
     }
 }
 "@
+function Test-VisibleBrowserControl($Element) {
+    try {
+        $bounds = $Element.Current.BoundingRectangle
+        if ($bounds.IsEmpty -or $Element.Current.IsOffscreen -or -not $Element.Current.IsEnabled) { return $false }
+        $x = $bounds.Left + $bounds.Width / 2
+        $y = $bounds.Top + $bounds.Height / 2
+        if ([double]::IsNaN($x) -or [double]::IsNaN($y) -or [double]::IsInfinity($x) -or [double]::IsInfinity($y)) { return $false }
+        return [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Contains([int]$x, [int]$y)
+    } catch { return $false }
+}
 function Click-BrowserTestButton($Button) {
-    $bounds = $Button.Current.BoundingRectangle
-    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $x = [int]($bounds.Left + $bounds.Width / 2)
-    $y = [int]($bounds.Top + $bounds.Height / 2)
-    if ($bounds.IsEmpty -or -not $Button.Current.IsEnabled -or -not $screen.Contains($x, $y)) { throw 'Browser consent target is not visible on the isolated desktop.' }
-    [BedsideConsentPointer]::Click($x, $y)
+    if (-not (Test-VisibleBrowserControl $Button)) { return $false }
+    try {
+        $Button.SetFocus()
+        $name = $Button.Current.Name
+        $pidOfBrowser = $Button.Current.ProcessId
+        $bounds = $Button.Current.BoundingRectangle
+        if (-not (Test-VisibleBrowserControl $Button)) { return $false }
+        $x = [int]($bounds.Left + $bounds.Width / 2)
+        $y = [int]($bounds.Top + $bounds.Height / 2)
+        $hit = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($x, $y))
+        for ($i = 0; $hit -and $i -lt 4; $i++) {
+            if ($hit.Current.ProcessId -eq $pidOfBrowser -and $hit.Current.Name -ceq $name) {
+                [BedsideConsentPointer]::Click($x, $y)
+                return $true
+            }
+            $hit = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($hit)
+        }
+        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($focused -and $focused.Current.ProcessId -eq $pidOfBrowser -and $focused.Current.Name -ceq $name) {
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            return $true
+        }
+        return $false
+    } catch { return $false }
 }
 function Save-DesktopEvidence([string]$Name) {
     if (-not $EvidenceDirectory) { return }
@@ -100,10 +129,10 @@ try {
         $labels = @($elements | ForEach-Object { try { $_.Current.Name } catch [System.Windows.Automation.ElementNotAvailableException] {} })
         if ($Browser -eq 'Firefox' -and -not $firstRunAcknowledged -and ($labels -contains 'Welcome to Firefox')) {
             $continue = $elements | Where-Object { try { $_.Current.Name -ceq 'Continue' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false } } | Select-Object -First 1
-            if ($continue) {
+            if ($continue -and (Test-VisibleBrowserControl $continue)) {
                 Save-DesktopEvidence 'Firefox-first-run.png'
                 # Ordinary first-run control in the new disposable CI profile; never the owner's browser.
-                Click-BrowserTestButton $continue
+                if (-not (Click-BrowserTestButton $continue)) { Start-Sleep -Milliseconds 250; continue }
                 $firstRunAcknowledged = $true
                 Start-Sleep -Seconds 2
                 Start-Process -FilePath $exe -ArgumentList @('-profile', $profileArg, '-new-tab', ('"' + $target + '"')) | Out-Null
@@ -112,11 +141,11 @@ try {
         }
         if ($Browser -eq 'Firefox' -and -not $linkClicked) {
             $link = $elements | Where-Object {
-                try { $_.Current.Name -ceq 'Add signed Bedside Remote add-on' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Hyperlink } catch { $false }
+                try { $_.Current.Name -ceq 'Add signed Bedside Remote add-on' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Hyperlink -and (Test-VisibleBrowserControl $_) } catch { $false }
             } | Select-Object -First 1
             if ($link) {
                 Save-DesktopEvidence 'Firefox-setup-page.png'
-                Click-BrowserTestButton $link
+                if (-not (Click-BrowserTestButton $link)) { Start-Sleep -Milliseconds 250; continue }
                 $linkClicked = $true
                 Start-Sleep -Milliseconds 400
                 continue
@@ -124,24 +153,31 @@ try {
         }
         if ($Browser -eq 'Firefox' -and $linkClicked -and -not $sourceApproved) {
             $allow = $elements | Where-Object {
-                try { $_.Current.Name -ceq 'Continue to Installation' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false }
+                try { $_.Current.Name -ceq 'Continue to Installation' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and (Test-VisibleBrowserControl $_) } catch { $false }
             } | Select-Object -First 1
             if ($allow) {
                 Save-DesktopEvidence 'Firefox-source-approval.png'
-                Click-BrowserTestButton $allow
+                if (-not (Click-BrowserTestButton $allow)) { Start-Sleep -Milliseconds 250; continue }
                 $sourceApproved = $true
                 Start-Sleep -Milliseconds 400
                 continue
             }
         }
-        $add = $elements | Where-Object { try { $_.Current.Name -ceq 'Add' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false } } | Select-Object -First 1
+        $add = $elements | Where-Object { try { $_.Current.Name -ceq 'Add' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and (Test-VisibleBrowserControl $_) } catch { $false } } | Select-Object -First 1
         if (($labels | Where-Object { $_ -match '(?i)add Bedside Remote' }) -and $add) {
             Save-DesktopEvidence "$Browser-consent.png"
             # Click the visible, accessible Add button in this disposable profile.
             # Do not use AddonManager, dev mode, or browser-policy overrides.
-            Click-BrowserTestButton $add
+            if (-not (Click-BrowserTestButton $add)) { Start-Sleep -Milliseconds 250; continue }
             $consents++
             $found = $true
+            # Verify the prompt actually closed before entering the native handshake wait.
+            # A visual runner can momentarily reject focus during first-run notifications.
+            for ($retry = 0; $retry -lt 2; $retry++) {
+                Start-Sleep -Milliseconds 750
+                if (-not (Test-VisibleBrowserControl $add)) { break }
+                if (Click-BrowserTestButton $add) { $consents++ }
+            }
             break
         }
         Start-Sleep -Milliseconds 300
