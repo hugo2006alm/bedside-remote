@@ -21,6 +21,8 @@ npm run package
 
 ## Install and connect
 
+For an official Windows release with a Mozilla-signed add-on, choose Firefox or Zen in Bedside Remote Setup. Setup opens the signed companion for that exact release in the selected browser; approve the browser's install and site-access prompts. This is the supported Windows path and requires no manual host registration. The development steps below are only for contributors.
+
 For the Netflix Store app, use the separate Edge package and [PWA setup instructions](../docs/netflix.md). `npm run build:edge` produces `dist-edge/` and `artifacts/bedside-remote-edge-development.zip`, with a fixed public-key ID, MV3 service worker and asynchronous response bridging. It adds no dependencies. Unpacked installation requires Edge Developer mode and is not signed Edge Add-ons distribution. Install the matching Windows agent for its separate exact-origin native registration. Real Netflix playback remains pending until tested in the user's session.
 
 1. Build, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `dist/manifest.json`. Development installs are temporary and must be reloaded after restarting Firefox. Reload already open player pages after first installation.

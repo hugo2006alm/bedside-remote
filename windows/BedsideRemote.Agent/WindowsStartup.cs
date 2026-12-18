@@ -8,6 +8,7 @@ public static class WindowsStartup
     private const string ValueName = "BedsideRemote";
 
     public static bool IsStartup(string[] args) => args is ["--startup"];
+    public static bool IsSetupStartup(string[] args) => args is ["--setup-enable-startup"];
     public static bool IsValidInvocation(string[] args) => args.Length == 0 || IsStartup(args);
     public static bool ShouldStartHidden(string[] args, Settings settings) => IsStartup(args) && settings.StartMinimized;
 

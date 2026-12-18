@@ -26,6 +26,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
       previous: ${{ steps.version.outputs.previous }}
+      browser_companion: ${{ steps.companion.outputs.available }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +42,16 @@ jobs:
           FORCE_RELEASE: ${{ inputs.publish || 'false' }}
           RELEASE_VERSION: ${{ inputs.release_version || '' }}
         run: node scripts/version.mjs
+      - id: companion
+        env:
+          MOZILLA_API_KEY: ${{ secrets.MOZILLA_API_KEY }}
+          MOZILLA_API_SECRET: ${{ secrets.MOZILLA_API_SECRET }}
+        run: |
+          if [[ -n "$MOZILLA_API_KEY" && -n "$MOZILLA_API_SECRET" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
   android:
     needs: version
     uses: ./.github/workflows/android-ci.yml
@@ -61,6 +72,7 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
       sign: ${{ needs.version.outputs.publish == 'true' }}
+      browser_companion: ${{ needs.version.outputs.publish == 'true' && needs.version.outputs.browser_companion == 'true' }}
     secrets: inherit
   extension:
     # External signing consumes an immutable AMO version. Complete every other check first.
@@ -95,7 +107,13 @@ jobs:
           PHYSICAL_VALIDATION_APPROVED: ${{ vars.PHYSICAL_VALIDATION_APPROVED || 'false' }}
           INCLUDE_IOS_SIDELOAD: ${{ contains(needs.version.outputs.version, '-') }}
           PREVIOUS_TAG: ${{ needs.version.outputs.previous }}
-        run: node scripts/prepare-release.mjs
+          REQUIRES_SIGNED_COMPANION: ${{ needs.version.outputs.browser_companion }}
+        run: |
+          if [[ "$REQUIRES_SIGNED_COMPANION" == true ]]; then
+            test -s "artifacts/bedside-remote-extension-v$APP_VERSION.xpi"
+            node -e 'if (require("./artifacts/extension-signing.json").signed !== true) process.exit(1)'
+          fi
+          node scripts/prepare-release.mjs
       - name: Create tag and publish in the same workflow
         env:
           GH_TOKEN: ${{ github.token }}

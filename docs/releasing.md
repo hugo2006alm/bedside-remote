@@ -12,6 +12,8 @@ AMO signing waits for Android, Windows and quality checks, because Mozilla consu
 
 Build-time version inputs stamp all artifacts consistently. Firefox requires a numeric add-on version, so its manifest uses the extension's documented SemVer mapping. Android release versionCode uses the release workflow run number. Do not reset it or replace the distribution key when updating installed clients.
 
+When the release workflow can sign the Firefox/Zen companion, Windows Setup points to the exact same tag's Mozilla-signed XPI. Publication requires that signed XPI; a development build never advertises an unsigned ZIP as an installable add-on. Setup stays per-user and retains existing settings and paired devices. The browser remains responsible for confirming installation.
+
 ## Signing configuration
 
 Set repository Actions secrets:
