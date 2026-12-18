@@ -196,9 +196,8 @@ struct SettingsView: View {
     @AppStorage("theme") private var theme = "system"
     @AppStorage("sensitivity") private var sensitivity = 1.5
     @AppStorage("haptics") private var haptics = false
-    @State private var release: Release?
-    @State private var status: String?
-    @State private var checking = false
+    let updates: ReleaseUpdates
+    @AppStorage("automaticUpdateChecks") private var automaticChecks = true
 
     var body: some View {
         NavigationStack {
@@ -216,13 +215,18 @@ struct SettingsView: View {
                     Toggle("Haptic feedback", isOn: $haptics)
                 }
                 Section("Updates") {
-                    Button(checking ? "Checking…" : "Check for updates") {
-                        Task { await checkUpdates() }
-                    }.disabled(checking)
-                    if let status { Text(status).font(.footnote) }
-                    if let release, let url = URL(string: release.html_url) {
-                        Link("View \(release.tag_name) for SideStore", destination: url)
+                    Toggle("Check automatically", isOn: $automaticChecks)
+                    LabeledContent("Installed", value: ReleaseUpdates.installedVersion)
+                    if let update = updates.available {
+                        Text("\(update.version) is available").font(.headline)
+                        Text("Open SideStore, then use My Apps to update Bedside Remote. Update the Windows agent too if a release adds new PC controls.").font(.footnote)
+                        Link("Open official source in SideStore", destination: ReleaseUpdates.sideStoreURL)
                     }
+                    if let status = updates.status { Text(status).font(.footnote) }
+                    Button(updates.checking ? "Checking…" : "Check now") {
+                        Task { await updates.check(explicit: true) }
+                    }.disabled(updates.checking)
+                    Link("SideStore setup and updates", destination: ReleaseUpdates.instructionsURL)
                 }
             }
             .scrollContentBackground(.hidden).background(Desk.paper)
@@ -231,39 +235,4 @@ struct SettingsView: View {
         }
     }
 
-    private struct Release: Decodable {
-        struct Asset: Decodable { let name: String }
-        let tag_name: String
-        let html_url: String
-        let draft: Bool
-        let assets: [Asset]
-    }
-
-    private func checkUpdates() async {
-        checking = true
-        defer { checking = false }
-        release = nil
-        do {
-            let url = URL(string: "https://api.github.com/repos/hugo2006alm/bedside-remote/releases?per_page=25")!
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RemoteError.invalidResponse }
-            let releases = try JSONDecoder().decode([Release].self, from: data)
-            let matching = releases.filter { release in
-                !release.draft && release.assets.contains { $0.name == "bedside-remote-ios-\(release.tag_name)-arm64-sideload.ipa" }
-            }
-            guard let latest = matching.max(by: { versionIsNewer($1.tag_name, than: $0.tag_name) }) else {
-                status = "No published iOS package found."
-                return
-            }
-            let version = Bundle.main.object(forInfoDictionaryKey: "BedsideVersion") as? String ?? ""
-            if !versionIsNewer(latest.tag_name, than: version) {
-                status = "This iPhone has the latest published iOS package."
-            } else {
-                status = "Published iOS package \(latest.tag_name) is available."
-                release = latest
-            }
-        } catch {
-            status = "Could not check GitHub releases."
-        }
-    }
 }

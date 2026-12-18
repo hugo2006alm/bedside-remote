@@ -14,6 +14,44 @@ using Microsoft.Win32;
 
 var checks = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); checks++; }
+var sha = $"sha256:{new string('a', 64)}";
+using (var updates = JsonDocument.Parse(JsonSerializer.Serialize(new object[]
+{
+    new { tag_name = "v0.5.1-alpha.1", draft = false, html_url = "https://example.com/dont-trust", assets = new[] {
+        new { name = "bedside-remote-windows-x64-v0.5.1-alpha.1-setup.exe", state = "uploaded", digest = sha },
+        new { name = "SHA256SUMS.txt", state = "uploaded", digest = sha }
+    }},
+    new { tag_name = "v0.6.1", draft = true, html_url = "", assets = Array.Empty<object>() },
+    new { tag_name = "v0.7.1", draft = false, html_url = "", assets = Array.Empty<object>() }
+})))
+{
+    Check(ReleaseCheck.Select(updates.RootElement, "0.5.0-alpha.1")?.Page.AbsoluteUri == "https://github.com/hugo2006alm/bedside-remote/releases/tag/v0.5.1-alpha.1",
+        "Windows updates offer only published artifacts and derive the official release page, not remote-provided links.");
+    Check(ReleaseCheck.Select(updates.RootElement, "0.5.1-alpha.1") == null && ReleaseCheck.Select(updates.RootElement, "0.6.0") == null,
+        "Windows updates never offer the same release or a downgrade.");
+}
+string? uiError = null;
+var ui = new Thread(() =>
+{
+    try
+    {
+        var styles = MainWindow.Styles();
+        var expander = new System.Windows.Controls.Expander { Header = "Preferences", Style = (System.Windows.Style)styles[typeof(System.Windows.Controls.Expander)] };
+        expander.ApplyTemplate();
+        var button = expander.Template.FindName("HeaderSite", expander) as System.Windows.Controls.Primitives.ToggleButton ?? throw new Exception("Missing preferences toggle");
+        button.ApplyTemplate();
+        var chevron = button.Template.FindName("Chevron", button) as System.Windows.Shapes.Path ?? throw new Exception("Missing chevron");
+        var closed = chevron.Data.ToString();
+        expander.IsExpanded = true;
+        if (button.IsChecked != true || chevron.Data.ToString() == closed || button.FocusVisualStyle == null)
+            throw new Exception("Preferences does not react to expansion and provide keyboard focus.");
+    }
+    catch (Exception ex) { uiError = ex.ToString(); }
+});
+ui.SetApartmentState(ApartmentState.STA);
+ui.Start();
+ui.Join();
+Check(uiError == null, uiError ?? "Windows templates parse and reveal preferences with a reactive chevron and keyboard focus.");
 var launchedApps = new List<System.Diagnostics.ProcessStartInfo>();
 var mediaApps = new MediaApps(launchedApps.Add);
 mediaApps.Launch("youtube");

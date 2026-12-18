@@ -15,6 +15,22 @@ export function visible(element: HTMLElement | null): element is HTMLElement {
   const style = element.ownerDocument.defaultView?.getComputedStyle(element);
   return style?.display !== 'none' && style?.visibility !== 'hidden' && element.getClientRects().length > 0;
 }
+export function readyVideo(videos: HTMLVideoElement[]): HTMLVideoElement | null {
+  const available = videos.filter(video => visible(video));
+  return available.find(video => video.readyState > 0 && !video.error && !video.paused)
+    ?? available.find(video => video.readyState > 0 && !video.error)
+    ?? available[0] ?? null;
+}
+
+export async function confirmed(check: () => boolean, timeout = 1200): Promise<boolean> {
+  const deadline = Date.now() + timeout;
+  do {
+    if (check()) return true;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (Date.now() < deadline);
+  return check();
+}
+
 export abstract class DomAdapter implements Adapter {
   constructor(protected doc: Document, protected selectors: Selectors) {}
   abstract platform: PlayerState['platform'];
@@ -22,7 +38,7 @@ export abstract class DomAdapter implements Adapter {
   video(): HTMLVideoElement | null { return this.doc.querySelector('video'); }
   protected button(command: Command): HTMLElement | null {
     const selector = this.selectors.controls[command];
-    return selector ? Array.from(this.doc.querySelectorAll<HTMLElement>(selector)).find(visible) ?? null : null;
+    return selector ? Array.from((this.video()?.closest(this.selectors.player) ?? this.doc).querySelectorAll<HTMLElement>(selector)).find(visible) ?? null : null;
   }
   state(ended: boolean, error?: string): PlayerState {
     const video = this.video();
@@ -36,7 +52,7 @@ export abstract class DomAdapter implements Adapter {
     // Exiting an existing fullscreen is safe and does not require user activation.
     if (this.doc.fullscreenElement) capabilities.push('fullscreen');
     for (const command of ['skipIntro', 'skipRecap', 'nextEpisode', 'subtitles', 'audio'] as const) {
-      if (this.button(command)) capabilities.push(command);
+      if (video && this.button(command)) capabilities.push(command);
     }
     return {
       platform: this.platform, ...this.metadata(), paused: video?.paused ?? true,
@@ -77,19 +93,21 @@ export abstract class DomAdapter implements Adapter {
     const button = this.button(command);
     if (!button) throw new Error('This player action is currently unavailable.');
     const beforePosition = video?.currentTime ?? 0;
-    const beforeUrl = this.doc.location.href;
+    const beforePath = this.doc.location.pathname;
     const beforeVideo = video?.currentSrc;
     const expanded = button.getAttribute('aria-expanded');
     button.click();
-    await new Promise(resolve => setTimeout(resolve, 350));
-    if (command === 'skipIntro' || command === 'skipRecap') {
-      if (video && Math.abs(video.currentTime - beforePosition) > 1) return;
-    } else if (command === 'nextEpisode') {
-      if (this.doc.location.href !== beforeUrl || this.video()?.currentSrc !== beforeVideo) return;
-    } else if (command === 'subtitles' || command === 'audio') {
-      if (button.getAttribute('aria-expanded') !== expanded ||
-          Array.from(this.doc.querySelectorAll<HTMLElement>('[role="menu"], [role="dialog"], .ytp-settings-menu, [data-uia="audio-subtitle-controller"]')).some(visible)) return;
-    }
+    if (await confirmed(() => {
+      const current = this.video();
+      if (command === 'skipIntro' || command === 'skipRecap') {
+        return !!video && Math.abs(video.currentTime - beforePosition) > 1;
+      }
+      if (command === 'nextEpisode') {
+        return this.doc.location.pathname !== beforePath ||
+          !!current && current.readyState > 0 && (current !== video || current.currentSrc !== beforeVideo);
+      }
+      return expanded !== null && this.button(command)?.getAttribute('aria-expanded') === (expanded === 'true' ? 'false' : 'true');
+    })) return;
     throw new Error('The player did not confirm this action. Use the universal remote fallback.');
   }
 }

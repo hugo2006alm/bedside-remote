@@ -44,6 +44,23 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Input received: enter"].waitForExistence(timeout: 5))
     }
 
+    func testReconnectNoticeDoesNotCoverSettingsOrRepeatComputerName() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "offline-timeout"]
+        app.launch()
+        let settings = app.buttons["remote-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let notice = app.staticTexts["remote-notice"]
+        XCTAssertTrue(notice.exists)
+        XCTAssertLessThan(settings.frame.maxY, notice.frame.minY)
+        XCTAssertTrue(settings.isHittable)
+        XCTAssertTrue(app.buttons["Reconnect"].exists)
+        XCTAssertFalse(app.buttons["Reconnect to Bedroom PC"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["remote-computer"].firstMatch.exists)
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].exists)
+    }
+
     func testRemoteOpensOnTrackpad() {
         let app = XCUIApplication()
         app.launch()

@@ -186,3 +186,54 @@ test('an unrelated open dialog cannot falsely confirm the Netflix audio menu', a
   await assert.rejects(adapter.execute('audio'), /not confirmed/, 'an unchanged expanded flag cannot falsely confirm closing');
   dom.window.close();
 });
+
+test('YouTube controls stay on the visible watch video, not a miniplayer or advert', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const preview = doc.createElement('video');
+  doc.body.prepend(preview);
+  assert.equal(adapter.video(), video);
+  const player = doc.querySelector('#movie_player')!;
+  player.classList.add('ad-showing');
+  assert.equal(adapter.video(), null);
+  assert.deepEqual(adapter.state(false).capabilities, []);
+  player.classList.remove('ad-showing');
+  dom.window.history.pushState({}, '', '/results?search_query=demo');
+  assert.equal(adapter.video(), null);
+  dom.window.history.pushState({}, '', '/watch?v=dQw4w9WgXcQ');
+  assert.equal(adapter.video(), video);
+  dom.window.close();
+});
+
+test('YouTube confirms subtitles even when the SPA replaces the control', async () => {
+  const { dom, adapter } = await fixture('youtube');
+  const button = dom.window.document.querySelector('.ytp-subtitles-button')!;
+  button.addEventListener('click', () => setTimeout(() => {
+    const next = button.cloneNode() as HTMLElement;
+    next.setAttribute('aria-pressed', 'true');
+    Object.defineProperty(next, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+    button.replaceWith(next);
+  }, 250), { once: true });
+  await adapter.execute('subtitles');
+  assert.equal(dom.window.document.querySelector('.ytp-subtitles-button')?.getAttribute('aria-pressed'), 'true');
+  dom.window.close();
+});
+
+test('Netflix ignores a retained spinner or browse preview and waits for contextual navigation', async () => {
+  const { dom, adapter, video } = await fixture('netflix');
+  const doc = dom.window.document;
+  const remnant = doc.createElement('div');
+  remnant.className = 'watch-video';
+  remnant.innerHTML = '<video></video><button data-uia="control-next">Retained next</button>';
+  doc.body.prepend(remnant);
+  for (const element of remnant.querySelectorAll('*')) Object.defineProperty(element, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+  assert.equal(adapter.video(), video);
+  doc.querySelector('[data-uia="watch-video"] [data-uia="control-next"]')!.addEventListener('click', () =>
+    setTimeout(() => dom.window.history.pushState({}, '', '/watch/12346'), 500), { once: true });
+  await adapter.execute('nextEpisode');
+  assert.equal(doc.location.pathname, '/watch/12346');
+  dom.window.history.pushState({}, '', '/browse');
+  assert.equal(adapter.video(), null);
+  assert.deepEqual(adapter.state(false).capabilities, []);
+  dom.window.close();
+});

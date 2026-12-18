@@ -25,18 +25,15 @@ Complementary work belongs in [the roadmap](docs/roadmap.md). See [the implement
 - Firefox 142 or later, or a compatible Zen release, for the optional extension. Streaming sites still require their own valid access/subscription.
 - Zen on Windows lacks the Widevine license needed for Netflix. The installed Netflix Store app is an Edge PWA; use the new Edge companion for this route. See [Netflix setup and validation limits](docs/netflix.md). No protection bypass is implemented.
 
-## Install
+## Install: two essentials, one optional
 
-Download matching artifacts from [GitHub Releases](https://github.com/hugo2006alm/bedside-remote/releases). Check `release-manifest.json` and release notes before choosing a development build; verify file hashes against `SHA256SUMS.txt`.
+1. **On your computer:** install one x64 Windows agent from the latest [official release](https://github.com/hugo2006alm/bedside-remote/releases). The installer also registers the local browser bridge; there is no separate Windows bridge download. Open Bedside Remote and allow access on trusted private networks only.
+2. **On your phone:** [iPhone via SideStore](ios/README.md) **or** the Android APK from the same release. Open **Devices**, choose the PC and verify its fingerprint, then approve pairing on Windows. The touchpad, keyboard and volume now work. You can stop here.
+3. **Only for browser playback features:** install the [optional companion](browser-extension/README.md) in the browser running the video. For YouTube in Firefox or Zen, use the signed **XPI** in the add-ons manager. For Netflix's Windows Store app, use the [Edge companion](docs/netflix.md) only if you need contextual playback controls. The Edge ZIP remains development-only, not an Edge Add-ons release. Reload open video tabs and check connection/target status in the extension popup.
 
-1. **Windows:** run the x64 setup executable for your Windows user, then start Bedside Remote. The installer registers the Native Messaging host under your user account. Allow network access only on trusted private networks if Windows Firewall asks. The app normally needs no administrator privileges. System tray keeps the agent running; startup after login is optional.
-   Expand **Preferences** for independent **Start after Windows sign-in** and
-   **Start minimized** checkboxes. Choose a visible window or system tray launch
-   at sign-in; opening the shortcut or tray icon shows the window. Choices stay
-   on this PC and survive updates. Existing installations keep their visible
-   login window until Start minimized is enabled.
-2. **Android:** install the APK, allowing installation from the download source when Android prompts. A development APK uses a debug key; distribution updates require the same persistent signing key. If Android refuses a differently signed update, uninstalling loses saved phone pairings.
-3. **Extension:** for a signed XPI, use Firefox/Zen's add-on manager, **Install Add-on From File**. For the development ZIP, extract it and temporarily load its manifest through `about:debugging#/runtime/this-firefox`; this is temporary developer loading, not signed installation. Reload existing player pages and approve the required site access. Inspect connection/target status from the extension popup.
+The release also contains source bundles, signing reports and checksum files. These are not extra installs. Verify your downloads with `SHA256SUMS.txt`. Windows alpha installers are unsigned; integrated updating does not download or run them. Configure auto-start and whether the window is minimized separately in Windows **Preferences**.
+
+For updates, the apps can check their official release sources without pairing. The iPhone opens SideStore for installation; Android opens the official release for the signed APK and uses the system installer; Windows links to the official release (manual installation). Existing [signing and physical validation limits](docs/releasing.md) still apply.
 
 Do not expose the agent's port to the Internet or enable router forwarding. If multicast discovery is blocked, use the computer's private IP and port manually.
 

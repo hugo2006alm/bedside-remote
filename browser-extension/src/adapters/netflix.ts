@@ -1,4 +1,4 @@
-import { DomAdapter, visible } from './player';
+import { DomAdapter, readyVideo, visible } from './player';
 import type { Command } from '../protocol';
 
 function titleText(element: Element | null): string {
@@ -28,12 +28,14 @@ export class NetflixAdapter extends DomAdapter {
     });
   }
   override video(): HTMLVideoElement | null {
-    const episode = Array.from(this.doc.querySelectorAll(this.selectors.player)).flatMap(player => Array.from(player.querySelectorAll('video')));
-    return episode.find(video => visible(video) && video.readyState > 0) ?? episode[0] ??
-      Array.from(this.doc.querySelectorAll<HTMLVideoElement>('video')).find(visible) ?? super.video();
+    // Browse-page trailers and retained episode nodes must not take commands.
+    if (!/^\/watch\//.test(this.doc.location.pathname)) return null;
+    const episode = Array.from(this.doc.querySelectorAll<HTMLVideoElement>('[data-uia="watch-video"] video, .watch-video video'));
+    return readyVideo(episode);
   }
   metadata() {
-    const episodeTitle = Array.from(this.doc.querySelectorAll(this.selectors.player)).map(player => titleText(player.querySelector(this.selectors.title))).find(Boolean);
+    const player = this.video()?.closest(this.selectors.player);
+    const episodeTitle = titleText(player?.querySelector(this.selectors.title) ?? null);
     return { title: (episodeTitle || titleText(this.doc.querySelector(this.selectors.title)) || this.doc.title.replace(/\s*[-|]\s*Netflix$/, '').replace(/\s+/g, ' ').trim()).slice(0, 512) };
   }
   private audioMenu(button: HTMLElement): HTMLElement | undefined {
@@ -70,7 +72,7 @@ export class NetflixAdapter extends DomAdapter {
       return;
     }
     if (command !== 'audio' && command !== 'subtitles') return super.execute(command, position);
-    const button = this.button('audio');
+    const button = this.video() ? this.button('audio') : null;
     if (!button) throw new Error('Audio and subtitles are unavailable for this player.');
     const menu = this.audioMenu(button);
     const expanded = button.getAttribute('aria-expanded');
