@@ -54,6 +54,13 @@ Reject(() => Parse("browser.navigate", "{\"key\":\"up\",\"url\":\"https://exampl
 foreach (var sample in new[] { ("input.key", "{\"key\":\"powershell\"}"), ("input.text", "{\"text\":\"\"}"), ("input.pointer", "{\"dx\":1001,\"dy\":0}"), ("input.scroll", "{\"delta\":1.5}"), ("browser.command", "{\"command\":\"seek\"}"), ("queue.clear", "{\"unknown\":true}"), ("shell", "{}"), ("input.key", "{\"key\":\"up\",\"key\":\"down\"}") }) Reject(() => Parse(sample.Item1, sample.Item2), sample.ToString());
 Reject(() => Parse("input.text", JsonSerializer.Serialize(new { text = new string('a', 4097) })), "Oversized text");
 Reject(() => Parse("queue.clear", "{}", 0), "Zero sequence");
+foreach (var physicalKeyName in new[] { "escape", "lineHome", "delete", "z", "0", "num0", "numEnter", "f1", "f12", "f24", "intlBackslash" })
+{
+    var cmd = Parse("input.keystroke", JsonSerializer.Serialize(new { key = physicalKeyName, modifiers = new[] { "shift", "ctrl" } }));
+    Check(PcStroke.Parse(cmd.Payload).Modifiers.SequenceEqual(new[] { new PcKey(0x11), new PcKey(0x10) }), "PC modifiers have deterministic order.");
+}
+foreach (var body in new[] { """{"key":"home","modifiers":[]}""", """{"key":"f25","modifiers":[]}""", """{"key":"ctrl","modifiers":[]}""", """{"key":"f1","modifiers":["ctrl","ctrl"]}""", """{"key":"f1","modifiers":["macro"]}""", """{"key":"f1","modifiers":[2]}""", """{"key":"f1","modifiers":"ctrl"}""", """{"key":"f1","modifiers":[],"hold":true}""", """{"key":"f1"}""" })
+    Reject(() => Parse("input.keystroke", body), "Extended input rejects unexpected keys, modifiers, persistent holds and malformed payloads.");
 var replay = new ReplayGuard(); var first = Parse("queue.clear", "{}");
 Check(replay.Accept(first), "First command"); Check(!replay.Accept(first), "Repeated command");
 Check(!replay.Accept(Parse("queue.clear", "{}", 1)), "Repeated sequence"); Check(replay.Accept(Parse("queue.clear", "{}", 2)), "Increasing sequence");

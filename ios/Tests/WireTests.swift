@@ -2,6 +2,16 @@ import XCTest
 @testable import BedsideRemote
 
 final class WireTests: XCTestCase {
+    func testPhysicalKeyGroupsHaveUniqueWireNamesAndLegacyHomeStaysDistinct() {
+        let codes = KeyBank.allCases.flatMap(\.keys).map(\.code)
+        XCTAssertEqual(Set(codes).count, codes.count)
+        XCTAssertTrue(KeyBank.legacy.isSubset(of: Set(codes)))
+        XCTAssertTrue(codes.contains("lineHome"))
+        XCTAssertFalse(KeyBank.legacy.contains("lineHome"))
+        XCTAssertEqual(KeyBank.function.keys.first?.code, "f1")
+        XCTAssertEqual(KeyBank.function.keys.last?.code, "f24")
+    }
+
     private struct URLCase: Decodable {
         let url: String
         let videoId: String?

@@ -10,7 +10,19 @@ This file is the shared implementation contract. All components must follow thes
 - Response: `{version:1,deviceId:string,token:string,deviceName:string}`. Token is random 256-bit, stored with Windows DPAPI and Android Keystore encryption. Fingerprint/address are retained per computer.
 - `GET /ws` upgrades to WSS with `Authorization: Bearer <token>`. Reject browser Origin headers, public remote addresses, invalid/revoked tokens and oversized messages (64 KiB). No credentials in URLs or logs. Close active connections on revocation and agent exit. Ping every 20 seconds, with a 15-second pong deadline. A rate-limit close uses 1013 (retry later), not a revocation signal. Only HTTP 401 during authentication establishes revoked/invalid credentials; a legacy 1008 close is retryable.
 - `GET /health` returns only `{version:1,name:string}`. No control is possible without authentication. LAN includes RFC1918 IPv4, loopback, IPv6 link-local and ULA only.
-- Optional `GET /apps` requires the same bearer authentication and pinned TLS as WSS. It returns `{version:1,controls:["drag","desktopNavigation"],apps:[{appId,name,kind:"app"|"browser"}]}`. The fixed IDs are `youtube`, `netflix`, `spotify`, `stremio`, `vlc`; the catalog contains no executable paths. Older agents may return 404. This separate endpoint preserves the strict v1 state shape; Android sends new input/launch actions only when advertised.
+- Optional `GET /apps` requires the same bearer authentication and pinned TLS as WSS. It returns `{version:1,controls:["drag","desktopNavigation","keyStudio"],apps:[{appId,name,kind:"app"|"browser"}]}`. The fixed IDs are `youtube`, `netflix`, `spotify`, `stremio`, `vlc`; the catalog contains no executable paths. Older agents may return 404. This separate endpoint preserves the strict v1 state shape; Android sends new input/launch actions only when advertised.
+
+### PC Key Studio
+
+An agent advertising `keyStudio` accepts one physical PC key plus zero to four **distinct** modifiers (`ctrl`, `alt`, `shift`, `win`). A complete down/up sequence is delivered in one Windows input batch, with modifiers released in reverse order. No persistent key latch, macro, numeric keycode, arbitrary command string or key repeat is accepted. A phone clears its local modifier selection after one action and never resends a stroke across sessions. A partial batch releases only presses that were actually inserted. A physically held modifier or primary key rejects the stroke; secure-attention and workstation-lock shortcuts are not supported. The agent continues to run unelevated.
+
+Key names are case-sensitive:
+- `a`–`z`, `0`–`9`, `f1`–`f24`;
+- `escape`, `tab`, `space`, `enter`, `backspace`, `delete`, `insert`, `lineHome`, `end`, `pageUp`, `pageDown`, `up`, `down`, `left`, `right`, `start`, `menu`, `capsLock`, `printScreen`, `scrollLock`, `pause`;
+- `num0`–`num9`, `numEnter`, `numLock`, `numAdd`, `numSubtract`, `numMultiply`, `numDivide`, `numDecimal`;
+- OEM positions `semicolon`, `equals`, `comma`, `minus`, `period`, `slash`, `grave`, `bracketLeft`, `backslash`, `bracketRight`, `quote`, `intlBackslash`. Printed characters depend on the Windows layout; use `input.text` for exact characters.
+
+On an older agent, apps hide the extended banks and keep all ten legacy keys. The old `input.key` value `home` still means the Windows Start key; Key Studio's `lineHome` is the actual Home/editing key. Fn/firmware, secure-desktop and elevated windows are not controllable through this API.
 
 ## Android to Windows
 
@@ -23,6 +35,7 @@ Android retains text/link drafts until a successful acknowledgement, clears pend
 | Action | Payload |
 | --- | --- |
 | `input.key` | `{key:"up"|"down"|"left"|"right"|"enter"|"escape"|"home"|"backspace"|"tab"|"space"}`; Home means Windows Start menu. |
+| `input.keystroke` | `{key:string,modifiers:string[]}`; only when the authenticated catalog advertises `keyStudio`. See PC Key Studio below. |
 | `input.text` | `{text:string}`; 1–4096 UTF-16 code units; use Unicode input. |
 | `input.pointer` | `{dx:number,dy:number}`; finite, each between -1000 and 1000. |
 | `input.click` | `{button:"left"|"right"}` |

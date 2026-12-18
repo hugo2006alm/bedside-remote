@@ -93,11 +93,31 @@ public static class DesktopInput
         }
     }
     private static Input KeyInput(ushort key, bool released) => new() { Type = 1, Data = new Union { Keyboard = new Keyboard { VirtualKey = key, Flags = released ? 2u : 0 } } };
+    internal static Input[] StrokePacket(PcStroke stroke, Func<int, bool> held)
+    {
+        var keys = stroke.Modifiers.Append(stroke.Key).ToArray();
+        if (keys.Distinct().Count() != keys.Length) throw new InvalidOperationException("The selected modifier is also the primary key.");
+        if (new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C, stroke.Key.VirtualKey }.Any(held))
+            throw new InvalidOperationException("Release the keys held on the computer before sending a shortcut.");
+        var ctrl = stroke.Modifiers.Contains(new PcKey(0x11));
+        var alt = stroke.Modifiers.Contains(new PcKey(0x12));
+        var win = stroke.Modifiers.Contains(new PcKey(0x5B, true));
+        if ((ctrl && alt && stroke.Key.VirtualKey == 0x2E) || (win && stroke.Key.VirtualKey == 0x4C))
+            throw new InvalidOperationException("Secure attention and workstation locking are not remote keyboard actions.");
+        Input Event(PcKey key, bool released)
+        {
+            var input = KeyInput(key.VirtualKey, released);
+            if (key.Extended) input.Data.Keyboard.Flags |= 1;
+            return input;
+        }
+        return keys.Select(k => Event(k, false)).Concat(keys.Reverse().Select(k => Event(k, true))).ToArray();
+    }
     private static void Execute(Command command)
     {
         var p = command.Payload;
         switch (command.Action)
         {
+            case "input.keystroke": Send(StrokePacket(PcStroke.Parse(p), key => (GetAsyncKeyState(key) & 0x8000) != 0)); break;
             case "input.key": Key(Keys[p.GetProperty("key").GetString()!]); break;
             case "input.pointer": MouseEvent(1, (int)Math.Round(p.GetProperty("dx").GetDouble()), (int)Math.Round(p.GetProperty("dy").GetDouble())); break;
             case "input.click":

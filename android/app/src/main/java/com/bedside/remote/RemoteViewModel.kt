@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -364,6 +365,19 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private fun command(action: String, vararg fields: Pair<String, JsonPrimitive>) =
         transport.send(action, JsonObject(mapOf(*fields)))
 
+    fun stroke(key: String, modifiers: List<String>) {
+        if ("keyStudio" !in mutableState.value.catalog.controls) return
+        transport.send(
+            "input.keystroke",
+            JsonObject(
+                mapOf(
+                    "key" to JsonPrimitive(key),
+                    "modifiers" to JsonArray(modifiers.map { JsonPrimitive(it) }),
+                )
+            ),
+        )
+    }
+
     fun key(key: String) {
         command("input.key", "key" to JsonPrimitive(key))
     }
@@ -421,7 +435,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun text(value: String) {
-        if (value.isBlank() || mutableState.value.textPending) return
+        if (value.isEmpty() || mutableState.value.textPending) return
         if (value.length > 4096) {
             showError("Send up to 4096 characters at a time")
             return

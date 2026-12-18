@@ -27,7 +27,7 @@ public sealed class MainWindow : Window
     private readonly string fingerprint;
     private readonly TextBlock status = Text("Starting secure local control…", 13, Muted);
     private readonly TextBlock deviceCount = Text("0 phones", 12, Muted);
-    private readonly TextBlock emptyDevices = Text("No phones paired yet. Pair your Android to begin.", 14, Muted);
+    private readonly TextBlock emptyDevices = Text("No phones paired yet. Pair your iPhone or Android to begin.", 14, Muted);
     private readonly ListBox deviceList = new() { MaxHeight = 168, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Ivory, DisplayMemberPath = "DeviceName" };
     private readonly Button revoke;
     private readonly System.Windows.Forms.NotifyIcon tray;
@@ -35,11 +35,11 @@ public sealed class MainWindow : Window
     private bool exiting;
     private Window? pairingDialog;
     public event EventHandler? ExitRequested;
-    private static readonly SolidColorBrush Canvas = Brush("#101113");
-    private static readonly SolidColorBrush Surface = Brush("#181A1D");
-    private static readonly SolidColorBrush Ivory = Brush("#F3EEE6");
-    private static readonly SolidColorBrush Muted = Brush("#C0BDB7");
-    private static readonly SolidColorBrush Brass = Brush("#D8B57A");
+    private static readonly SolidColorBrush Canvas = Brush("#0E1B1E");
+    private static readonly SolidColorBrush Surface = Brush("#15282B");
+    private static readonly SolidColorBrush Ivory = Brush("#F5F2E6");
+    private static readonly SolidColorBrush Muted = Brush("#B9C9C4");
+    private static readonly SolidColorBrush Signal = Brush("#D7EC9E");
     private static readonly FontFamily BodyFont = new(new Uri("pack://application:,,,/"), "./Fonts/#DM Sans");
     private static readonly FontFamily DisplayFont = new(new Uri("pack://application:,,,/"), "./Fonts/#Manrope");
 
@@ -61,17 +61,17 @@ public sealed class MainWindow : Window
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 20) };
         var brand = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
         brand.Children.Add(new System.Windows.Controls.Image { Source = Icon, Width = 28, Height = 28, Margin = new Thickness(0, 0, 10, 0) });
-        var brandName = Text("BEDSIDE / REMOTE", 11, Brass); brandName.VerticalAlignment = VerticalAlignment.Center;
+        var brandName = Text("Bedside Remote", 11, Signal); brandName.VerticalAlignment = VerticalAlignment.Center;
         brand.Children.Add(brandName); header.Children.Add(brand);
-        header.Children.Add(new TextBlock { Text = "Your PC, within reach.", FontFamily = DisplayFont, FontSize = 28, FontWeight = FontWeights.SemiBold, Foreground = Ivory, Margin = new Thickness(0, 8, 0, 8), TextWrapping = TextWrapping.Wrap });
+        header.Children.Add(new TextBlock { Text = "The listening desk", FontFamily = DisplayFont, FontSize = 28, FontWeight = FontWeights.SemiBold, Foreground = Ivory, Margin = new Thickness(0, 8, 0, 8), TextWrapping = TextWrapping.Wrap });
         header.Children.Add(status); layout.Children.Add(header);
         var cards = new StackPanel();
         var pairRow = new Grid();
         pairRow.ColumnDefinitions.Add(new ColumnDefinition());
         pairRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var pairCopy = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
-        pairCopy.Children.Add(Text("Make yourself comfortable.", 17, Ivory));
-        pairCopy.Children.Add(Text("Secure control from your Android phone.", 13, Muted, 6));
+        pairCopy.Children.Add(Text("Connect a phone", 17, Ivory));
+        pairCopy.Children.Add(Text("Pair an iPhone or Android phone on your local network.", 13, Muted, 6));
         pairRow.Children.Add(pairCopy);
         var pairButton = Action("Pair a phone", (_, _) => ShowPairing(), primary: true);
         Grid.SetColumn(pairButton, 1); pairRow.Children.Add(pairButton); cards.Children.Add(Card(pairRow));
@@ -81,7 +81,7 @@ public sealed class MainWindow : Window
         deviceHeader.Children.Add(Section("YOUR PHONES")); devices.Children.Add(deviceHeader);
         emptyDevices.Margin = new Thickness(0, 14, 0, 12); devices.Children.Add(emptyDevices);
         deviceList.Margin = new Thickness(0, 10, 0, 10);
-        AutomationProperties.SetName(deviceList, "Paired Android phones"); devices.Children.Add(deviceList);
+        AutomationProperties.SetName(deviceList, "Paired phones"); devices.Children.Add(deviceList);
         revoke = Action("Revoke selected phone", (_, _) => RevokeSelected()); revoke.IsEnabled = false;
         deviceList.SelectionChanged += (_, _) => revoke.IsEnabled = deviceList.SelectedItem is PairedDevice;
         devices.Children.Add(revoke); cards.Children.Add(Card(devices));
@@ -154,7 +154,7 @@ public sealed class MainWindow : Window
         server.Approve = ApproveAsync; server.DevicesChanged += () => Dispatcher.BeginInvoke(RefreshDevices); RefreshDevices();
         if (SystemParameters.ClientAreaAnimation) BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
     }
-    public void SetStatus(string message, bool error) => Dispatcher.Invoke(() => { status.Text = message; status.Foreground = error ? Brush("#FFB4AB") : Brass; });
+    public void SetStatus(string message, bool error) => Dispatcher.Invoke(() => { status.Text = message; status.Foreground = error ? Brush("#FFB4AB") : Signal; });
     private void RefreshDevices()
     {
         var selected = (deviceList.SelectedItem as PairedDevice)?.DeviceId;
@@ -195,10 +195,10 @@ public sealed class MainWindow : Window
         if (pairingDialog != null) { pairingDialog.Activate(); return; }
         var code = server.Pairing.Open(); var body = new StackPanel();
         body.Children.Add(Text("Verify this PC first.", 25, Ivory));
-        body.Children.Add(Text("Compare the complete fingerprint on Android before sending the pairing code.", 14, Muted, 12));
+        body.Children.Add(Text("Compare the complete fingerprint on your phone before sending the pairing code.", 14, Muted, 12));
         body.Children.Add(CopyBox(fingerprint, "SHA-256 certificate fingerprint", 16));
         body.Children.Add(Section("PAIRING CODE · VALID FOR FIVE MINUTES", 24));
-        body.Children.Add(new TextBlock { Text = code, FontFamily = DisplayFont, FontSize = 42, Foreground = Brass, Margin = new Thickness(0, 8, 0, 12) });
+        body.Children.Add(new TextBlock { Text = code, FontFamily = DisplayFont, FontSize = 42, Foreground = Signal, Margin = new Thickness(0, 8, 0, 12) });
         body.Children.Add(Text("Keep this window open, then approve your phone's request on this computer.", 14, Muted));
         var dialog = Dialog("Pair a phone", body, 520); pairingDialog = dialog;
         body.Children.Add(Action("Close pairing", (_, _) => dialog.Close(), top: 20));
@@ -235,7 +235,7 @@ public sealed class MainWindow : Window
     }
     private static Border Card(UIElement child) => new() { Child = child, Background = Surface, CornerRadius = new CornerRadius(22), Padding = new Thickness(20), Margin = new Thickness(0, 0, 0, 12) };
     private static TextBlock Text(string text, double size, System.Windows.Media.Brush color, double top = 0) => new() { Text = text, FontSize = size, Foreground = color, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) };
-    private static TextBlock Section(string text, double top = 0) => Text(text, 11, Brass, top);
+    private static TextBlock Section(string text, double top = 0) => Text(text, 11, Signal, top);
     private static TextBox CopyBox(string text, string name, double top = 0)
     {
         var box = new TextBox { Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0), FontFamily = new FontFamily("Consolas"), FontSize = 12 };
@@ -244,7 +244,7 @@ public sealed class MainWindow : Window
     private static Button Action(string text, RoutedEventHandler handler, bool primary = false, double top = 0)
     {
         var button = new Button { Content = text, Padding = new Thickness(16, 10, 16, 10), Margin = new Thickness(0, top, 0, 0), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, MinHeight = 42 };
-        if (primary) { button.Background = Brass; button.Foreground = Brush("#272014"); button.BorderBrush = Brass; }
+        if (primary) { button.Background = Signal; button.Foreground = Brush("#15251C"); button.BorderBrush = Signal; }
         button.Click += handler; return button;
     }
     private static string[] Addresses(int port) => NetworkInterface.GetAllNetworkInterfaces().Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
@@ -256,38 +256,38 @@ public sealed class MainWindow : Window
     private static ResourceDictionary Styles() => (ResourceDictionary)System.Windows.Markup.XamlReader.Parse("""
         <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
           <Style TargetType="Button">
-            <Setter Property="Background" Value="#24272B"/><Setter Property="Foreground" Value="#F3EEE6"/><Setter Property="BorderBrush" Value="#383A3D"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="#223639"/><Setter Property="Foreground" Value="#F5F2E6"/><Setter Property="BorderBrush" Value="#344B4B"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
               <Border x:Name="Plate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
               <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Opacity" Value="0.85"/></Trigger>
                 <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Opacity" Value="0.65"/></Trigger>
-                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D8B57A"/><Setter TargetName="Plate" Property="BorderThickness" Value="2"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/><Setter TargetName="Plate" Property="BorderThickness" Value="2"/></Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Plate" Property="Opacity" Value="0.4"/></Trigger>
               </ControlTemplate.Triggers>
             </ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="TextBox">
-            <Setter Property="Background" Value="#24272B"/><Setter Property="Foreground" Value="#F3EEE6"/><Setter Property="BorderBrush" Value="#383A3D"/><Setter Property="CaretBrush" Value="#D8B57A"/><Setter Property="SelectionBrush" Value="#79571F"/><Setter Property="Padding" Value="12,10"/><Setter Property="MinHeight" Value="40"/>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border x:Name="Plate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"><ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/></Border><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D8B57A"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="Background" Value="#223639"/><Setter Property="Foreground" Value="#F5F2E6"/><Setter Property="BorderBrush" Value="#344B4B"/><Setter Property="CaretBrush" Value="#D7EC9E"/><Setter Property="SelectionBrush" Value="#496D42"/><Setter Property="Padding" Value="12,10"/><Setter Property="MinHeight" Value="40"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border x:Name="Plate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"><ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/></Border><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="ListBoxItem">
             <Setter Property="AutomationProperties.Name" Value="{Binding DeviceName}"/>
             <Setter Property="Padding" Value="12"/><Setter Property="Margin" Value="0,2"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Plate" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Plate" Property="Background" Value="#403420"/><Setter TargetName="Plate" Property="BorderBrush" Value="#D8B57A"/></Trigger><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D8B57A"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Plate" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Plate" Property="Background" Value="#314839"/><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="Expander">
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander"><StackPanel>
               <ToggleButton x:Name="Header" Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}" HorizontalContentAlignment="Left" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="0,6"><DockPanel><TextBlock Text="›" Foreground="#D8B57A" FontSize="20" Width="22" VerticalAlignment="Center"/><ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="#D8B57A"/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template>
+                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="0,6"><DockPanel><TextBlock Text="›" Foreground="#D7EC9E" FontSize="20" Width="22" VerticalAlignment="Center"/><ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template>
               </ToggleButton>
               <ContentPresenter x:Name="Body" Visibility="Collapsed"/>
             </StackPanel><ControlTemplate.Triggers><Trigger Property="IsExpanded" Value="True"><Setter TargetName="Body" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="CheckBox">
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="2,6"><DockPanel><Border BorderBrush="#C0BDB7" BorderThickness="1" Background="#24272B" CornerRadius="4" Width="18" Height="18" Margin="0,0,10,0"><Path x:Name="Tick" Data="M 3,8 L 7,12 L 14,4" Stroke="#D8B57A" StrokeThickness="2" Visibility="Collapsed"/></Border><ContentPresenter VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="#D8B57A"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="2,6"><DockPanel><Border BorderBrush="#B9C9C4" BorderThickness="1" Background="#223639" CornerRadius="4" Width="18" Height="18" Margin="0,0,10,0"><Path x:Name="Tick" Data="M 3,8 L 7,12 L 14,4" Stroke="#D7EC9E" StrokeThickness="2" Visibility="Collapsed"/></Border><ContentPresenter VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
-          <Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="{TemplateBinding Orientation}"><Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb MinHeight="28" Background="#50504D"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{TemplateBinding Background}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton></Track></ControlTemplate></Setter.Value></Setter></Style>
+          <Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="{TemplateBinding Orientation}"><Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb MinHeight="28" Background="#586D64"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{TemplateBinding Background}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton></Track></ControlTemplate></Setter.Value></Setter></Style>
         </ResourceDictionary>
         """);
     private static void DarkTitleBar(Window window) { var enabled = 1; _ = DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref enabled, sizeof(int)); }

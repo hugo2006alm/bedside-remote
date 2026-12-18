@@ -1,12 +1,16 @@
 # Bedside Remote
 
-Control a Windows desktop from an Android phone: a native universal remote, touchpad and keyboard, with a contextual YouTube/Netflix companion for Zen/Firefox. Local control uses authenticated, certificate-pinned TLS; no cloud relay or streaming credentials are needed.
+Control a Windows desktop from an iPhone or Android phone: a native universal remote, touchpad and keyboard, with a contextual YouTube/Netflix companion for Zen/Firefox. Local control uses authenticated, certificate-pinned TLS; no cloud relay or streaming credentials are needed.
 
 The project is in **alpha**. Automated checks and fixture tests do not establish physical-device or live streaming compatibility. See [validation](docs/validation.md) for executed checks and outstanding real-device tests.
 
+## The listening desk
+
+On iPhone or Android, start on **Remote**: the large dark surface moves the Windows pointer. **Keyboard → Write text** opens a private draft; first focus a field on the computer, then send. **PC keys** groups editing, navigation and special keys separately from ordinary text. No draft or shortcut is replayed after reconnecting. **Queue** and **Devices** stay one tab away. See the [design notes](docs/design.md) and [iPhone setup](ios/README.md).
+
 ## Features
 
-- D-pad, Windows Start, Escape, Unicode text, essential keys, touchpad movement/clicks/scroll, media and volume controls.
+- D-pad, Windows Start, Escape, Unicode text, grouped PC keys and one-shot shortcuts, touchpad movement/clicks/scroll, media and volume controls.
 - LAN discovery, manual connection, explicitly approved pairing, encrypted credentials, reconnect and device revocation.
 - Native Android YouTube sharing: play now, play next or append to the Windows-owned queue; reorder, remove, clear, previous/next and synchronized playback state.
 - Optional extension with isolated YouTube/Netflix adapters, multiple player tabs, metadata, seek and currently available episode/intro/recap actions. Universal controls remain usable without the extension.
@@ -17,7 +21,7 @@ Complementary work belongs in [the roadmap](docs/roadmap.md). See [the implement
 
 ## Requirements
 
-- Android 8.0/API 26 or later and a Windows 10/11 x64 desktop on the same trusted private network.
+- An iPhone running iOS 17 or later (SideStore), or an Android phone running Android 8.0/API 26 or later, and a Windows 10/11 x64 desktop on the same trusted private network.
 - Firefox 142 or later, or a compatible Zen release, for the optional extension. Streaming sites still require their own valid access/subscription.
 - Zen on Windows lacks the Widevine license needed for Netflix. The installed Netflix Store app is an Edge PWA; use the new Edge companion for this route. See [Netflix setup and validation limits](docs/netflix.md). No protection bypass is implemented.
 

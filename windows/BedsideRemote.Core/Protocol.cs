@@ -46,6 +46,7 @@ public static partial class Protocol
         var p = root.GetProperty("payload");
         switch (action)
         {
+            case "input.keystroke": PcStroke.Parse(p); break;
             case "input.key": Fields(p, "key"); OneOf(Text(p, "key"), ["up", "down", "left", "right", "enter", "escape", "home", "backspace", "tab", "space"]); break;
             case "input.text": Fields(p, "text"); Text(p, "text", 4096); break;
             case "input.pointer": Fields(p, "dx", "dy"); Number(p, "dx", -1000, 1000); Number(p, "dy", -1000, 1000); break;

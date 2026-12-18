@@ -38,7 +38,8 @@ public sealed class RemoteServer
         engine.Changed += Broadcast;
     }
     public PairedDevice[] Devices { get { lock (deviceLock) return devices.ToArray(); } }
-    public async Task StartAsync(int port, X509Certificate2 certificate, CancellationToken token)
+    public Task StartAsync(int port, X509Certificate2 certificate, CancellationToken token) => StartAsync(port, certificate, token, false);
+    internal async Task StartAsync(int port, X509Certificate2 certificate, CancellationToken token, bool loopbackOnly)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -47,7 +48,8 @@ public sealed class RemoteServer
             options.Limits.MaxRequestBodySize = 4096;
             options.Limits.MaxConcurrentConnections = 32;
             options.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
-            options.ListenAnyIP(port, listen => listen.UseHttps(certificate));
+            if (loopbackOnly) options.Listen(System.Net.IPAddress.Loopback, port, listen => listen.UseHttps(certificate));
+            else options.ListenAnyIP(port, listen => listen.UseHttps(certificate));
         });
         app = builder.Build();
         app.Use(async (context, next) =>
@@ -67,7 +69,7 @@ public sealed class RemoteServer
             lock (deviceLock)
                 if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !devices.Any(device => PairingWindow.Matches(device, authorization[7..])))
                 { context.Response.StatusCode = 401; return; }
-            await context.Response.WriteAsJsonAsync(new { version = 1, controls = new[] { "drag", "desktopNavigation" }, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
+            await context.Response.WriteAsJsonAsync(new { version = 1, controls = new[] { "drag", "desktopNavigation", "keyStudio" }, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
         });
         app.MapPost("/pair", PairAsync);
         app.MapGet("/ws", ConnectAsync);

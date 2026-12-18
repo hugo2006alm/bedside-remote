@@ -17,6 +17,7 @@ struct DevicesView: View {
 
     var body: some View {
         Form {
+            PanelHeading(title: "Your computers", detail: "Pick the PC to control, or pair a new one on the same local network.").listRowBackground(Color.clear)
             Section("Paired computers") {
                 if model.computers.count > 1 && !model.connected {
                     if model.checkingComputers {
@@ -88,6 +89,7 @@ struct DevicesView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .scrollContentBackground(.hidden).background(Desk.paper)
         .navigationTitle("Devices")
         .onAppear { discovery.start() }
         .onDisappear { discovery.stop() }
@@ -134,6 +136,7 @@ struct QueueView: View {
 
     var body: some View {
         List {
+            PanelHeading(title: "Up next", detail: "Add YouTube videos, change their order or play one now.").listRowBackground(Color.clear)
             Section("Add a YouTube video") {
                 TextField("YouTube URL", text: $draft)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -158,11 +161,13 @@ struct QueueView: View {
                         Button("Next video") { model.send("queue.next") }
                         Button("Clear queue", role: .destructive) { clear = true }
                     }
+                    if state.queue.isEmpty { Text("Nothing lined up yet. Add a YouTube link above.").foregroundStyle(.secondary) }
                 } else {
                     Text("Connect to Windows to see the queue.")
                 }
             }
         }
+        .scrollContentBackground(.hidden).background(Desk.paper)
         .navigationTitle("Queue")
         .confirmationDialog("Clear the playback queue?", isPresented: $clear, titleVisibility: .visible) {
             Button("Clear queue", role: .destructive) { model.send("queue.clear") }
@@ -198,13 +203,18 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                PanelHeading(title: "Remote preferences", detail: "Tune the remote for your room and the way you move.").listRowBackground(Color.clear)
                 Picker("Appearance", selection: $theme) {
                     Text("System").tag("system")
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
                 }
-                Slider(value: $sensitivity, in: 0.5...3) { Text("Pointer sensitivity") }
-                Toggle("Haptic feedback", isOn: $haptics)
+                Section("Pointer") {
+                    Slider(value: $sensitivity, in: 0.5...3) { Text("Pointer sensitivity") }
+                        .accessibilityValue(String(format: "%.1f×", sensitivity))
+                    LabeledContent("Sensitivity", value: String(format: "%.1f×", sensitivity))
+                    Toggle("Haptic feedback", isOn: $haptics)
+                }
                 Section("Updates") {
                     Button(checking ? "Checking…" : "Check for updates") {
                         Task { await checkUpdates() }
@@ -215,6 +225,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden).background(Desk.paper)
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
