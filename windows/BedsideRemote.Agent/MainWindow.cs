@@ -1,5 +1,6 @@
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -71,7 +72,7 @@ public sealed class MainWindow : Window
         pairRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var pairCopy = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
         pairCopy.Children.Add(Text("Connect a phone", 17, Ivory));
-        pairCopy.Children.Add(Text("Pair an iPhone or Android phone on your local network.", 13, Muted, 6));
+        pairCopy.Children.Add(Text("Install Bedside Remote on your iPhone or Android, then pair on the same local network.", 13, Muted, 6));
         pairRow.Children.Add(pairCopy);
         var pairButton = Action("Pair a phone", (_, _) => ShowPairing(), primary: true);
         Grid.SetColumn(pairButton, 1); pairRow.Children.Add(pairButton); cards.Children.Add(Card(pairRow));
@@ -96,6 +97,15 @@ public sealed class MainWindow : Window
             other.Content = CopyBox(string.Join("\n", addresses.Skip(1)), "Other local addresses", 8); network.Children.Add(other);
         }
         cards.Children.Add(Card(network));
+        var browserGuide = new StackPanel();
+        browserGuide.Children.Add(Section("BROWSER PLAYBACK · OPTIONAL"));
+        browserGuide.Children.Add(Text("The keyboard, touchpad and volume already work without an extension. For video-specific controls, install only the companion for the browser playing the video.", 13, Muted, 8));
+        browserGuide.Children.Add(Action("Open the setup guide", (_, _) =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/hugo2006alm/bedside-remote#install-two-essentials-one-optional") { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { SetStatus("Could not open your browser. Open the Bedside Remote repository for setup.", true); }
+        }, top: 8));
+        cards.Children.Add(Card(browserGuide));
         var preferences = new Expander { Header = "Preferences", Foreground = Ivory };
         var options = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
         var startup = new CheckBox { Content = "Start after Windows sign-in", IsChecked = settings.Startup, Foreground = Ivory, Margin = new Thickness(0, 0, 0, 16), MinHeight = 32, VerticalContentAlignment = VerticalAlignment.Center };
@@ -135,11 +145,49 @@ public sealed class MainWindow : Window
         }));
         options.Children.Add(portRow); options.Children.Add(Text("A port change takes effect after restarting the agent.", 12, Muted, 8));
         preferences.Content = options; cards.Children.Add(Card(preferences));
+        var updates = new StackPanel();
+        updates.Children.Add(Section("UPDATES"));
+        updates.Children.Add(Text("Installed " + ReleaseCheck.Installed, 13, Muted, 8));
+        var updateStatus = Text("Checks the official release index when you open this window.", 13, Muted, 6);
+        updates.Children.Add(updateStatus);
+        ReleaseCheck.Notice? available = null;
+        var openUpdate = Action("View official release", (_, _) =>
+        {
+            if (available is null) return;
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(available.Page.AbsoluteUri) { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { updateStatus.Text = "Could not open your browser. Open the official repository releases page manually."; }
+        }, top: 8);
+        openUpdate.Visibility = Visibility.Collapsed;
+        var check = Action("Check now", (_, _) => { }, top: 10);
+        async Task CheckUpdate(bool explicitCheck)
+        {
+            if (!check.IsEnabled) return;
+            check.IsEnabled = false;
+            if (explicitCheck) updateStatus.Text = "Checking GitHub releases…";
+            try
+            {
+                available = await ReleaseCheck.CheckAsync();
+                openUpdate.Visibility = available is null ? Visibility.Collapsed : Visibility.Visible;
+                updateStatus.Text = available is null
+                    ? "The latest Windows version is installed."
+                    : $"{available.Tag} is available. The release page opens in your browser. Nothing installs automatically.";
+            }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or JsonException or FormatException or IOException)
+            {
+                updateStatus.Text = "The official release check is unavailable. Try again later.";
+            }
+            finally { check.IsEnabled = true; }
+        }
+        check.Click += async (_, _) => await CheckUpdate(true);
+        updates.Children.Add(check);
+        updates.Children.Add(openUpdate);
+        cards.Children.Add(Card(updates));
+        var checkedOnOpen = false;
+        Loaded += async (_, _) => { if (!checkedOnOpen) { checkedOnOpen = true; await CheckUpdate(false); } };
         var scroll = new ScrollViewer { Content = cards, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 8, 0) };
         Grid.SetRow(scroll, 1); layout.Children.Add(scroll);
         var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
-        var releases = Action("Check releases", (_, _) => Program.OpenRelease()); releases.Padding = new Thickness(12, 6, 12, 6); releases.MinHeight = 34;
-        DockPanel.SetDock(releases, Dock.Right); footer.Children.Add(releases);
+
         footer.Children.Add(Text("Close to keep running in the system tray.", 11, Muted, 8));
         Grid.SetRow(footer, 2); layout.Children.Add(footer); Content = layout;
         var menu = new System.Windows.Forms.ContextMenuStrip();
@@ -253,16 +301,21 @@ public sealed class MainWindow : Window
         .Where(address => Protocol.IsLan(address) && !address.IsIPv6LinkLocal && !System.Net.IPAddress.IsLoopback(address)).Distinct()
         .Select(address => $"{(address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[" + address + "]" : address.ToString())}:{port}").ToArray();
     private static SolidColorBrush Brush(string hex) { var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); brush.Freeze(); return brush; }
-    private static ResourceDictionary Styles() => (ResourceDictionary)System.Windows.Markup.XamlReader.Parse("""
+    internal static ResourceDictionary Styles() => (ResourceDictionary)System.Windows.Markup.XamlReader.Parse("""
         <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <Style x:Key="DeskKeyboardFocus">
+            <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+              <Border BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" BorderThickness="2" CornerRadius="9" IsHitTestVisible="False"/>
+            </ControlTemplate></Setter.Value></Setter>
+          </Style>
           <Style TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource DeskKeyboardFocus}"/>
             <Setter Property="Background" Value="#223639"/><Setter Property="Foreground" Value="#F5F2E6"/><Setter Property="BorderBrush" Value="#344B4B"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
               <Border x:Name="Plate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
               <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Opacity" Value="0.85"/></Trigger>
                 <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Opacity" Value="0.65"/></Trigger>
-                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/><Setter TargetName="Plate" Property="BorderThickness" Value="2"/></Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Plate" Property="Opacity" Value="0.4"/></Trigger>
               </ControlTemplate.Triggers>
             </ControlTemplate></Setter.Value></Setter>
@@ -272,20 +325,35 @@ public sealed class MainWindow : Window
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border x:Name="Plate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"><ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/></Border><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="ListBoxItem">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource DeskKeyboardFocus}"/>
             <Setter Property="AutomationProperties.Name" Value="{Binding DeviceName}"/>
             <Setter Property="Padding" Value="12"/><Setter Property="Margin" Value="0,2"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Plate" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Plate" Property="Background" Value="#314839"/><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Plate" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Plate" Property="Background" Value="#314839"/><Setter TargetName="Plate" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="Expander">
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander"><StackPanel>
-              <ToggleButton x:Name="Header" Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}" HorizontalContentAlignment="Left" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="0,6"><DockPanel><TextBlock Text="›" Foreground="#D7EC9E" FontSize="20" Width="22" VerticalAlignment="Center"/><ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template>
+              <ToggleButton x:Name="HeaderSite" Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}" HorizontalContentAlignment="Stretch" MinHeight="38" Cursor="Hand" FocusVisualStyle="{StaticResource DeskKeyboardFocus}" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                  <Border x:Name="HeaderPlate" Background="Transparent" CornerRadius="8" Padding="9,7">
+                    <DockPanel>
+                      <Path x:Name="Chevron" DockPanel.Dock="Right" Data="M 2,1 L 7,6 L 2,11" Stroke="#D7EC9E" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" Margin="12,0,9,0"/>
+                      <ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HeaderPlate" Property="Background" Value="#223639"/></Trigger>
+                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="HeaderPlate" Property="Background" Value="#314839"/></Trigger>
+                    <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chevron" Property="Data" Value="M 1,3 L 6,8 L 11,3"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate></ToggleButton.Template>
               </ToggleButton>
               <ContentPresenter x:Name="Body" Visibility="Collapsed"/>
             </StackPanel><ControlTemplate.Triggers><Trigger Property="IsExpanded" Value="True"><Setter TargetName="Body" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="CheckBox">
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="2,6"><DockPanel><Border BorderBrush="#B9C9C4" BorderThickness="1" Background="#223639" CornerRadius="4" Width="18" Height="18" Margin="0,0,10,0"><Path x:Name="Tick" Data="M 3,8 L 7,12 L 14,4" Stroke="#D7EC9E" StrokeThickness="2" Visibility="Collapsed"/></Border><ContentPresenter VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="#D7EC9E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource DeskKeyboardFocus}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox"><Border x:Name="Focus" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="2,6"><DockPanel><Border BorderBrush="#B9C9C4" BorderThickness="1" Background="#223639" CornerRadius="4" Width="18" Height="18" Margin="0,0,10,0"><Path x:Name="Tick" Data="M 3,8 L 7,12 L 14,4" Stroke="#D7EC9E" StrokeThickness="2" Visibility="Collapsed"/></Border><ContentPresenter VerticalAlignment="Center"/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="{TemplateBinding Orientation}"><Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb MinHeight="28" Background="#586D64"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{TemplateBinding Background}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton></Track></ControlTemplate></Setter.Value></Setter></Style>
         </ResourceDictionary>

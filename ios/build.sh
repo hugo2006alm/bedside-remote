@@ -38,7 +38,7 @@ print(next(d["udid"] for runtime, rows in reversed(sorted(devices.items())) for 
         xcrun simctl terminate "$device" com.bedside.remote || true
         for appearance in light dark; do
             xcrun simctl ui "$device" appearance "$appearance"
-            for scene in disconnected idle youtube netflix netflix-actions; do
+            for scene in disconnected offline-timeout idle youtube netflix netflix-actions; do
                 xcrun simctl launch "$device" com.bedside.remote --preview-state "$scene"
                 sleep 2
                 xcrun simctl io "$device" screenshot "build/remote-$appearance-$scene.png"

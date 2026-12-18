@@ -50,6 +50,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 data class RemoteActions(
     val key: (String) -> Unit = {},
@@ -162,6 +164,27 @@ fun RemoteContent(
     var screen by rememberSaveable { mutableStateOf(Screen.REMOTE) }
     var keyboard by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    val updatesScope = rememberCoroutineScope()
+    var release by remember { mutableStateOf<AndroidUpdates.Release?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    suspend fun checkUpdate(explicit: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        updateStatus = null
+        try {
+            release = AndroidUpdates.check()
+            if (explicit && release == null)
+                updateStatus = "This phone has the latest Android version."
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (explicit) updateStatus = "Could not check the official releases. Try again later."
+        } finally {
+            checkingUpdate = false
+        }
+    }
+    LaunchedEffect(Unit) { if (!BuildConfig.DEBUG) checkUpdate(false) }
     var shareVisible by remember(state.sharedUrl) { mutableStateOf(state.sharedUrl != null) }
     val chooseComputer =
         state.computers.size > 1 &&
@@ -291,7 +314,16 @@ fun RemoteContent(
         }
     }
     if (keyboard) KeyboardDialog(state, actions, onDismiss = { keyboard = false })
-    if (settings) SettingsDialog(state, actions, onDismiss = { settings = false })
+    if (settings)
+        SettingsDialog(
+            state,
+            actions,
+            release,
+            checkingUpdate,
+            updateStatus,
+            checkUpdate = { updatesScope.launch { checkUpdate(true) } },
+            onDismiss = { settings = false },
+        )
     if (state.sharedUrl != null && shareVisible) {
         VideoDialog(
             state.sharedUrl,
@@ -1548,7 +1580,15 @@ private fun VideoDialog(
 }
 
 @Composable
-private fun SettingsDialog(state: AppState, actions: RemoteActions, onDismiss: () -> Unit) {
+private fun SettingsDialog(
+    state: AppState,
+    actions: RemoteActions,
+    release: AndroidUpdates.Release?,
+    checkingUpdate: Boolean,
+    updateStatus: String?,
+    checkUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     var licenses by remember { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -1589,19 +1629,31 @@ private fun SettingsDialog(state: AppState, actions: RemoteActions, onDismiss: (
                     "Bedside Remote ${BuildConfig.VERSION_NAME}\nProtocol 1",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                TextButton({
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse(
-                                    "https://github.com/hugo2006alm/bedside-remote/releases/latest"
-                                ),
-                            )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (release != null) {
+                        Text(
+                            "${release.tag} is available.",
+                            style = MaterialTheme.typography.titleSmall,
                         )
+                        Text(
+                            "Open the official release for the signed APK. Android verifies the signing key during installation.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton({
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(release.page))
+                                )
+                            }
+                        }) {
+                            Text("View official release")
+                        }
                     }
-                }) {
-                    Text("Check releases")
+                    if (updateStatus != null)
+                        Text(updateStatus, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = checkUpdate, enabled = !checkingUpdate) {
+                        Text(if (checkingUpdate) "Checking…" else "Check for updates")
+                    }
                 }
                 TextButton({
                     licenses =

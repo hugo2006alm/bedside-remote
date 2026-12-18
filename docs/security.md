@@ -43,3 +43,7 @@ As of 2026-10-19, [GHSA-86w9-cpqp-85rv](https://github.com/advisories/GHSA-86w9-
 ## Verification boundaries
 
 Automated validation covers protocol, queue, URL, adapter and release behavior; it cannot establish physical input reliability, Windows firewall behavior, OEM keyboard behavior or Netflix DRM compatibility. Real device/browser tests remain mandatory before claiming those properties or promoting a stable release. No analytics or cloud relay is required by the control protocol.
+
+### Release checks
+
+Desktop and mobile update checks read public metadata from fixed project-owned GitHub HTTPS endpoints. They do not transmit phone names, pairing details or PC activity. A release must have a newer version and matching artifact metadata, and the apps offer only official destinations. An update notice is not install authorization: SideStore or Android handles mobile signing, and Windows never downloads or runs an unsigned installer automatically.

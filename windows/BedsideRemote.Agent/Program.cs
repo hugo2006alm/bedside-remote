@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
@@ -74,5 +73,5 @@ public static class Program
         catch (OperationCanceledException) { }
         catch (IOException) { window.SetStatus("Native browser integration unavailable. Restart Bedside Remote.", true); }
     }
-    public static void OpenRelease() => Process.Start(new ProcessStartInfo("https://github.com/hugo2006alm/bedside-remote/releases/latest") { UseShellExecute = true });
+
 }

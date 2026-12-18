@@ -77,6 +77,11 @@ final class RemoteModel {
         connected = true
         selectedID = "preview"
         computers = [Computer(id: "preview", name: "Bedroom PC", endpoint: Endpoint("127.0.0.1", 8765)!, pin: "", token: "")]
+        if mode == "offline-timeout" {
+            connected = false
+            message = "Could not reach this computer. Make sure Bedside Remote is running on the PC and both devices are on the same local network."
+            return
+        }
         if mode == "key-studio" { catalog = Catalog(version: 1, controls: ["keyStudio"], apps: []); return }
         if mode == "idle" { return }
         let youtube = mode == "youtube"
@@ -229,6 +234,14 @@ final class RemoteModel {
         }
     }
 
+    var isPreview: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        return preview
+        #else
+        return false
+        #endif
+    }
+
     func reconnect() {
         #if DEBUG && targetEnvironment(simulator)
         if preview { return }
@@ -263,6 +276,10 @@ final class RemoteModel {
         if failure.domain == NSURLErrorDomain && [NSURLErrorServerCertificateUntrusted,
             NSURLErrorSecureConnectionFailed, NSURLErrorCancelled].contains(failure.code) {
             return "Could not verify the Windows certificate. Compare its full fingerprint before pairing again."
+        }
+        if failure.domain == NSURLErrorDomain && [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost,
+            NSURLErrorNetworkConnectionLost].contains(failure.code) {
+            return "Could not reach this computer. Make sure Bedside Remote is running on the PC and both devices are on the same local network."
         }
         return error.localizedDescription
     }

@@ -21,6 +21,9 @@ struct RootView: View {
     @State private var tab = "remote"
     @State private var settings = false
     @State private var draft = ""
+    @State private var updates = ReleaseUpdates()
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("automaticUpdateChecks") private var automaticUpdateChecks = true
     @AppStorage("pendingYouTubeLink") private var pendingYouTubeLink = ""
 
     var body: some View {
@@ -32,24 +35,39 @@ struct RootView: View {
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Settings", systemImage: "gearshape") { settings = true }
+                                .accessibilityIdentifier("remote-settings")
+                        }
+                        if updates.available != nil {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Update available", systemImage: "arrow.down.circle.fill") { settings = true }
+                            }
                         }
                     }
             }
             .tabItem { Label("Remote", systemImage: "cursorarrow") }
             .tag("remote")
 
-            NavigationStack { QueueView(model: model, draft: $draft) }
+            NavigationStack {
+                QueueView(model: model, draft: $draft)
+                    .safeAreaInset(edge: .top) { RemoteNotice(model: model).padding(.horizontal, 18) }
+            }
                 .tabItem { Label("Queue", systemImage: "list.bullet") }
                 .tag("queue")
 
-            NavigationStack { DevicesView(model: model) }
+            NavigationStack {
+                DevicesView(model: model)
+                    .safeAreaInset(edge: .top) { RemoteNotice(model: model).padding(.horizontal, 18) }
+            }
                 .tabItem { Label("Devices", systemImage: "desktopcomputer") }
                 .tag("devices")
         }
         .onChange(of: model.needsComputerChoice, initial: true) { _, choice in
             if choice && tab == "remote" { tab = "devices" }
         }
-        .sheet(isPresented: $settings) { SettingsView() }
+        .sheet(isPresented: $settings) { SettingsView(updates: updates) }
+        .task(id: phase) {
+            if phase == .active, automaticUpdateChecks, !model.isPreview { await updates.check() }
+        }
         .onChange(of: pendingYouTubeLink, initial: true) { _, value in
             guard let canonical = youtubeURL(value) else { return }
             pendingYouTubeLink = ""
@@ -65,18 +83,23 @@ struct RootView: View {
             draft = canonical
             tab = "queue"
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let message = model.message {
-                HStack {
-                    Text(message).font(.footnote)
-                    Spacer()
-                    Button("Dismiss", systemImage: "xmark") { model.message = nil }
-                        .labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .padding(.horizontal)
-                .background(.thinMaterial)
-            }
+    }
+}
+
+private struct RemoteNotice: View {
+    let model: RemoteModel
+
+    var body: some View {
+        if let message = model.message {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "info.circle").foregroundStyle(Desk.accent).accessibilityHidden(true).padding(.top, 12)
+                Text(message).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 12).accessibilityIdentifier("remote-notice")
+                Spacer(minLength: 0)
+                Button("Dismiss notice", systemImage: "xmark") { model.message = nil }
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            }.padding(.horizontal, 10)
+                .background(.background, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }
@@ -101,13 +124,16 @@ private struct RemoteView: View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 500 || textSize.isAccessibilitySize
             VStack(alignment: .leading, spacing: 12) {
-                if !compact { deskHeader }
+                if !compact {
+                    deskHeader
+                    RemoteNotice(model: model)
+                }
                 ZStack(alignment: .bottomLeading) {
                     Desk.ink
                     Platter(connected: model.connected)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Touchpad").font(.system(.title, design: .serif))
-                        Text(model.connected ? "Slide to move · Tap to click" : "Pair a computer to start")
+                        Text(model.connected ? "Slide to move · Tap to click" : model.computers.isEmpty ? "Pair a computer to start" : "Connect to use the touchpad")
                             .font(.footnote.weight(.medium)).foregroundStyle(Desk.signal)
                     }.padding(18).accessibilityHidden(true).allowsHitTesting(false)
                     Trackpad(enabled: model.connected && visible && sheet == nil && phase == .active, supportsDrag: model.supportsDrag,
@@ -120,7 +146,10 @@ private struct RemoteView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if compact { deskHeader }
+                        if compact {
+                            deskHeader
+                            RemoteNotice(model: model)
+                        }
                         VStack(spacing: 0) {
                             HStack(spacing: 0) {
                                 icon("Keyboard", "keyboard") { sheet = .keyboard }
@@ -173,28 +202,33 @@ private struct RemoteView: View {
     }
 
     private var deskHeader: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("The listening desk").font(.system(.title2, design: .serif).weight(.medium))
                     .accessibilityAddTraits(.isHeader)
-                Text(model.connected ? (model.current?.name ?? "Connected computer") : "No active connection")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            if !model.connected {
-                Button(connectionTitle, action: devices).buttonStyle(.bordered).frame(minHeight: 44)
-            } else {
+                if let computer = model.current {
+                    Label(computer.name, systemImage: model.connected ? "checkmark.circle.fill" : "desktopcomputer")
+                        .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                        .accessibilityValue(model.connected ? "Connected" : "Disconnected")
+                        .accessibilityIdentifier("remote-computer")
+                } else {
+                    Text(model.checkingComputers ? "Checking paired computers…" : model.computers.isEmpty ? "No computer paired" : "No computer selected")
+                }
+            }.font(.subheadline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if model.connected {
                 Button("Switch computer", systemImage: "desktopcomputer") { devices() }
                     .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            } else if model.current != nil {
+                Button("Reconnect", systemImage: "arrow.clockwise") { model.reconnect() }
+                    .labelStyle(.titleOnly).controlSize(.small).buttonStyle(.bordered)
+                    .frame(minHeight: 44).fixedSize(horizontal: true, vertical: false)
+            } else if !model.checkingComputers {
+                Button(model.computers.isEmpty ? "Pair a computer" : "Choose computer", action: devices)
+                    .controlSize(.small).buttonStyle(.bordered).frame(minHeight: 44)
             }
         }
-    }
-
-    private var connectionTitle: String {
-        if model.computers.isEmpty { return "Pair a computer" }
-        if model.checkingComputers { return "Checking paired computers…" }
-        if let current = model.current { return "Reconnect to \(current.name)" }
-        return "Choose a computer"
     }
 
     private func icon(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
