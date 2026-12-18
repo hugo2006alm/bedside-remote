@@ -13,8 +13,9 @@ public static class Program
     public static int Main(string[] args)
     {
         if (NativeBridge.IsNativeInvocation(args)) return NativeBridge.RunHostAsync(args).GetAwaiter().GetResult();
-        if (!WindowsStartup.IsValidInvocation(args)) return 2;
         var user = WindowsIdentity.GetCurrent().User!.Value;
+        if (WindowsStartup.IsSetupStartup(args)) return EnableStartupFromSetup(user);
+        if (!WindowsStartup.IsValidInvocation(args)) return 2;
         using var activation = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\BedsideRemote-Activate-" + user);
         using var mutex = new Mutex(true, "Local\\BedsideRemote-" + user, out var created);
         if (!created) { if (!WindowsStartup.IsStartup(args)) activation.Set(); return 0; }
@@ -67,6 +68,30 @@ public static class Program
         }
         finally { mutex.ReleaseMutex(); }
     }
+    // The per-user installer calls this exact local command only after a new user opts in.
+    // It shares the ordinary Preferences writer, never starts a second agent, and
+    // refuses to overwrite an existing settings choice on upgrade.
+    private static int EnableStartupFromSetup(string user)
+    {
+        try
+        {
+            using var running = new Mutex(true, "Local\\BedsideRemote-" + user, out var created);
+            if (!created) return 0;
+            try
+            {
+                var storage = new Storage();
+                if (File.Exists(Path.Combine(storage.Root, "settings.json"))) return 0;
+                WindowsStartup.Save(storage, new Settings { Startup = true, StartMinimized = true });
+                return 0;
+            }
+            finally { running.ReleaseMutex(); }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or System.Text.Json.JsonException)
+        {
+            return 3;
+        }
+    }
+
     private static async Task RunNativeListenerAsync(NativeBridge bridge, MainWindow window, CancellationToken token)
     {
         try { await bridge.ListenAsync(token); }

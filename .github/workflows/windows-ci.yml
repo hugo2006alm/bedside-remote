@@ -9,6 +9,9 @@ on:
       sign:
         type: boolean
         default: false
+      browser_companion:
+        type: boolean
+        default: false
     secrets:
       WINDOWS_SIGNING_PFX_BASE64:
         required: false
@@ -24,7 +27,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: ${{ inputs.sign && vars.WINDOWS_SIGNING_PROVIDER == 'signpath' && 150 || 25 }}
     env:
-      APP_VERSION: ${{ inputs.version || '0.1.0-alpha.1' }}
+      APP_VERSION: ${{ inputs.version || '0.6.0-alpha.1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,7 +108,9 @@ jobs:
           $outputDir = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
           $iscc = $env:ISCC_PATH
           if (-not (Test-Path -LiteralPath $iscc)) { throw 'The verified Inno Setup compiler is missing.' }
-          & $iscc "/DAppVersion=$env:APP_VERSION" "/DPublishDir=$publishDir" "/DOutputDir=$outputDir" windows/installer/bedside-remote.iss
+          $compilerArgs = @("/DAppVersion=$env:APP_VERSION", "/DPublishDir=$publishDir", "/DOutputDir=$outputDir")
+          if ('${{ inputs.browser_companion }}' -eq 'true') { $compilerArgs += "/DBrowserCompanionTag=v$env:APP_VERSION" }
+          & $iscc @compilerArgs windows/installer/bedside-remote.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installers = @(Get-ChildItem -LiteralPath $outputDir -Filter '*setup.exe')
           if ($installers.Count -ne 1) { throw 'Expected exactly one Windows installer.' }
@@ -139,10 +144,48 @@ jobs:
           $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
           if (-not $installDir.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Installer smoke target must stay inside RUNNER_TEMP.' }
           $agentHash = (Get-FileHash (Join-Path $env:RUNNER_TEMP 'windows-publish/BedsideRemote.exe')).Hash
-          & ./windows/installer/smoke-test.ps1 -Installer $expected -InstallDirectory $installDir -ExpectedExecutableSha256 $agentHash
+          $previous = Join-Path $env:RUNNER_TEMP 'bedside-remote-v0.5.1-alpha.1-upgrade-fixture.exe'
+          Invoke-WebRequest -Uri 'https://github.com/hugo2006alm/bedside-remote/releases/download/v0.5.1-alpha.1/bedside-remote-windows-x64-v0.5.1-alpha.1-setup.exe' -OutFile $previous
+          if ((Get-FileHash -LiteralPath $previous).Hash -ine '8d5636682e0d928d2afbaf0a2d8823dee434aaf5cf261464526aaa7518048994') { throw 'Upgrade fixture checksum mismatch.' }
+          & ./windows/installer/smoke-test.ps1 -Installer $expected -InstallDirectory $installDir -ExpectedExecutableSha256 $agentHash -PreviousInstaller $previous
           $signed = $env:PROVIDER -ne 'none'
           if ($signed -and (!$env:AGENT_THUMBPRINT -or $env:AGENT_THUMBPRINT -ne $env:INSTALLER_THUMBPRINT)) { throw 'Agent and installer publisher identities differ.' }
           @{ component = 'windows'; signed = $signed; provider = $env:PROVIDER; certificateThumbprint = $env:AGENT_THUMBPRINT; reason = $(if ($signed) { '' } else { 'Trusted Windows signing is not configured.' }) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-signing.json') -Encoding utf8
+      - name: Verify the installed Firefox helper and signed companion
+        id: firefox-consent
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'firefox-setup-fixture'
+          $publish = Join-Path $env:RUNNER_TEMP 'windows-publish'
+          New-Item -Path $fixture -ItemType Directory -Force | Out-Null
+          & $env:ISCC_PATH "/DAppVersion=$env:APP_VERSION" "/DPublishDir=$publish" "/DOutputDir=$fixture" '/DBrowserCompanionTag=v0.5.1-alpha.1' windows/installer/bedside-remote.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $fixture "bedside-remote-windows-x64-v$env:APP_VERSION-setup.exe"
+          & ./windows/installer/browser-integration-smoke.ps1 -Browser Firefox -Installer $exe -EvidenceDirectory "$env:RUNNER_TEMP/bedside-browser-evidence"
+      - name: Verify the signed companion in Zen and current-user native host
+        if: always() && (steps.firefox-consent.outcome == 'success' || steps.firefox-consent.outcome == 'failure')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zenInstaller = Join-Path $env:RUNNER_TEMP 'zen-1.27b-fixture.exe'
+          Invoke-WebRequest -Uri 'https://github.com/zen-browser/desktop/releases/download/1.27b/zen.installer.exe' -OutFile $zenInstaller
+          if ((Get-FileHash -LiteralPath $zenInstaller).Hash -ine 'bc05cf0804a07588e155ebe148a7b7382b1b458aab5466c7ff6e88efcf4815e4') { throw 'Zen release checksum mismatch.' }
+          $publisher = Get-AuthenticodeSignature -LiteralPath $zenInstaller
+          if ($publisher.Status -ne 'Valid' -or $publisher.SignerCertificate.Subject -notmatch 'OSCAR GONZALEZ MORENO') { throw 'Zen installer publisher verification failed.' }
+          $zenSetup = Start-Process -FilePath $zenInstaller -ArgumentList @('/S', '/PreventRebootRequired=true') -Wait -WindowStyle Hidden -PassThru
+          if ($zenSetup.ExitCode -ne 0) { throw 'The verified Zen fixture could not be installed.' }
+          $zenBinary = Join-Path $env:ProgramFiles 'Zen Browser/zen.exe'
+          if ((Get-Item -LiteralPath $zenBinary).VersionInfo.ProductVersion -ne '1.27b') { throw 'Unexpected Zen version.' }
+          $bedside = Join-Path $env:GITHUB_WORKSPACE "artifacts/bedside-remote-windows-x64-v$env:APP_VERSION-setup.exe"
+          & ./windows/installer/browser-integration-smoke.ps1 -Browser Zen -Installer $bedside -EvidenceDirectory "$env:RUNNER_TEMP/bedside-browser-evidence"
+      - name: Upload browser consent evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-browser-consent
+          path: ${{ runner.temp }}/bedside-browser-evidence/*
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows

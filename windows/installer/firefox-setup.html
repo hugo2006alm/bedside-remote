@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bedside Remote | Add browser controls</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; background: light-dark(#f5f2e8,#101d20); color: light-dark(#152628,#f6f1e4); }
+    main { max-width: 33rem; margin: min(14vh,6rem) auto; padding: 1.5rem; }
+    h1 { font-family: Georgia, serif; font-weight: normal; font-size: clamp(2.2rem,7vw,3rem); margin-block: .4rem; }
+    p { line-height: 1.6; }
+    a { border-radius: .6rem; padding: .8rem 1rem; display: inline-block; font-weight: 650; color: #152628; background: #d7ec9e; }
+    a:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+    small { letter-spacing: .13em; }
+  </style>
+</head>
+<body>
+  <main>
+    <small>BEDSIDE REMOTE / OPTIONAL BROWSER CONTROLS</small>
+    <h1>Connect Firefox</h1>
+    <p>The Windows agent and its browser bridge are already installed. Open the Mozilla-signed add-on below, then confirm the browser's permission prompt.</p>
+    <p><a href="@BEDSIDE_SIGNED_XPI@">Add signed Bedside Remote add-on</a></p>
+    <p>Reload any YouTube or supported Netflix tabs after adding the companion. You can use the keyboard, trackpad and volume without it.</p>
+  </main>
+</body>
+</html>

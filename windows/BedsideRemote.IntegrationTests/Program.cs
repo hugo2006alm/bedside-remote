@@ -12,6 +12,22 @@ using BedsideRemote.Agent;
 using BedsideRemote.Core;
 using Microsoft.Win32;
 
+if (args is ["--wait-browser-handshake", var path] && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(110));
+    await using var nativePipe = new NamedPipeServerStream(NativeBridge.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    await File.WriteAllTextAsync(path + ".ready", "Current-user fixture ready", deadline.Token);
+    await nativePipe.WaitForConnectionAsync(deadline.Token);
+    await File.WriteAllTextAsync(path + ".connected", "Native host opened the current-user pipe", deadline.Token);
+    var browserMessage = await NativeFrames.ReadAsync(nativePipe, deadline.Token) ?? throw new InvalidDataException("Browser disconnected.");
+    var state = NativeProtocol.Parse(browserMessage);
+    if (state.GetProperty("type").GetString() != "browser.state" || state.GetProperty("version").GetInt32() != 1)
+        throw new InvalidDataException("The selected browser did not complete the native bridge handshake.");
+    await File.WriteAllTextAsync(path + ".passed", "PASS: browser.state arrived through the registered native executable.", deadline.Token);
+    return;
+}
+
 var checks = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); checks++; }
 var sha = $"sha256:{new string('a', 64)}";

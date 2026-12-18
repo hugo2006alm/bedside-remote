@@ -25,11 +25,12 @@ Complementary work belongs in [the roadmap](docs/roadmap.md). See [the implement
 - Firefox 142 or later, or a compatible Zen release, for the optional extension. Streaming sites still require their own valid access/subscription.
 - Zen on Windows lacks the Widevine license needed for Netflix. The installed Netflix Store app is an Edge PWA; use the new Edge companion for this route. See [Netflix setup and validation limits](docs/netflix.md). No protection bypass is implemented.
 
-## Install: two essentials, one optional
+## Install
 
-1. **On your computer:** install one x64 Windows agent from the latest [official release](https://github.com/hugo2006alm/bedside-remote/releases). The installer also registers the local browser bridge; there is no separate Windows bridge download. Open Bedside Remote and allow access on trusted private networks only.
-2. **On your phone:** [iPhone via SideStore](ios/README.md) **or** the Android APK from the same release. Open **Devices**, choose the PC and verify its fingerprint, then approve pairing on Windows. The touchpad, keyboard and volume now work. You can stop here.
-3. **Only for browser playback features:** install the [optional companion](browser-extension/README.md) in the browser running the video. For YouTube in Firefox or Zen, use the signed **XPI** in the add-ons manager. For Netflix's Windows Store app, use the [Edge companion](docs/netflix.md) only if you need contextual playback controls. The Edge ZIP remains development-only, not an Edge Add-ons release. Reload open video tabs and check connection/target status in the extension popup.
+1. **On your computer:** run the one [official Windows Setup](https://github.com/hugo2006alm/bedside-remote/releases). It installs the self-contained agent and both local native bridges, repairs existing registrations on upgrades and offers tray startup on a first install. In the same Setup, choose **Firefox**, **Zen** or **Skip browser controls**. On Setup's final page, open the matching Mozilla-signed add-on. In Zen, choose **Add**. In Firefox, use the signed link on the guided page and confirm the browser prompt. If the browser shows its first-run screen, complete that and retry from the same Setup window. No separate bridge installer, browser policy edits or manual add-on downloads are needed. Allow Windows Firewall access only on trusted private networks if prompted.
+2. **On your phone:** separately install [the iPhone app via SideStore](ios/README.md) or the signed Android APK. Open **Devices**, verify the PC's fingerprint and approve pairing on Windows. The touchpad, keyboard and volume work without any browser extension.
+
+For contextual controls, reload already open video tabs after approving the add-on. The Netflix Microsoft Store app uses Edge; there is no public Edge Add-ons release, so Setup does not install its [development companion](docs/netflix.md) or modify Edge settings. See [browser setup](browser-extension/README.md) for what each browser supports.
 
 The release also contains source bundles, signing reports and checksum files. These are not extra installs. Verify your downloads with `SHA256SUMS.txt`. Windows alpha installers are unsigned; integrated updating does not download or run them. Configure auto-start and whether the window is minimized separately in Windows **Preferences**.
 

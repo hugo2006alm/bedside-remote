@@ -102,7 +102,7 @@ public sealed class MainWindow : Window
         browserGuide.Children.Add(Text("The keyboard, touchpad and volume already work without an extension. For video-specific controls, install only the companion for the browser playing the video.", 13, Muted, 8));
         browserGuide.Children.Add(Action("Open the setup guide", (_, _) =>
         {
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/hugo2006alm/bedside-remote#install-two-essentials-one-optional") { UseShellExecute = true }); }
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/hugo2006alm/bedside-remote#install") { UseShellExecute = true }); }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { SetStatus("Could not open your browser. Open the Bedside Remote repository for setup.", true); }
         }, top: 8));
         cards.Children.Add(Card(browserGuide));
