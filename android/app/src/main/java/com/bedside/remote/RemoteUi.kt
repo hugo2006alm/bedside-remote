@@ -31,8 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -50,6 +53,7 @@ import androidx.compose.ui.unit.dp
 
 data class RemoteActions(
     val key: (String) -> Unit = {},
+    val stroke: (String, List<String>) -> Unit = { _, _ -> },
     val navigate: (String) -> Unit = key,
     val desktopNavigate: (String) -> Unit = key,
     val launchApp: (String) -> Unit = {},
@@ -84,6 +88,7 @@ fun BedsideApp(state: AppState, model: RemoteViewModel) {
         remember(model) {
             RemoteActions(
                 key = model::key,
+                stroke = model::stroke,
                 navigate = model::navigate,
                 desktopNavigate = model::desktopNavigate,
                 launchApp = model::launchApp,
@@ -189,12 +194,12 @@ fun RemoteContent(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "BEDSIDE / REMOTE",
+                        "Bedside Remote",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        state.selected?.name ?: "Your space, connected.",
+                        state.selected?.name ?: "The listening desk",
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -832,8 +837,22 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(32.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .clip(RoundedCornerShape(19.dp))
+            .background(Color(0xFF14292E))
+            .drawBehind {
+                val center = Offset(size.width * .78f, size.height * .38f)
+                val disc = minOf(size.width * 1.1f, size.height * 1.33f)
+                val ink = Color(0xFFD7EC9E)
+                repeat(18) { i ->
+                    drawCircle(
+                        ink.copy(alpha = if (i % 5 == 0) .27f else .11f),
+                        disc * (.12f + i * .018f),
+                        center,
+                        style = Stroke(1.dp.toPx()),
+                    )
+                }
+                drawCircle(ink, 3.dp.toPx(), center)
+            }
             .semantics {
                 contentDescription =
                     "Computer trackpad. Slide to move, double-tap and hold to drag, tap two fingers for right click, slide two fingers to scroll."
@@ -917,22 +936,18 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
                     dragHeld = false
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomStart,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                Icons.Rounded.TouchApp,
-                null,
-                Modifier.size(40.dp),
-                tint = MaterialTheme.colorScheme.outline,
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                "Touchpad",
+                style = MaterialTheme.typography.headlineMedium,
+                color = Color(0xFFF5F2E6),
             )
             Text(
-                if (state.connected) "SPACE TO MOVE" else "CONNECT TO USE",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (state.connected) "Slide to move · Tap to click" else "Pair a computer to start",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFD7EC9E),
             )
         }
     }
@@ -1467,53 +1482,6 @@ internal fun PairDialog(
             }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
-internal fun KeyboardDialog(state: AppState, actions: RemoteActions, onDismiss: () -> Unit) {
-    var value by rememberSaveable { mutableStateOf("") }
-    val acceptedAtOpen = remember { state.textAccepted }
-    LaunchedEffect(state.textAccepted) { if (state.textAccepted != acceptedAtOpen) value = "" }
-    val connected = state.connected && !state.textPending
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Say it with keys.") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Focus a text field on your computer, then send text. Your Android keyboard supports accents, emoji and other Unicode characters.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                OutlinedTextField(
-                    value,
-                    { value = it.take(4096) },
-                    label = { Text("Text to send") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = connected,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    Control(Icons.AutoMirrored.Rounded.KeyboardReturn, "Enter key", connected) {
-                        actions.key("enter")
-                    }
-                    Control(Icons.AutoMirrored.Rounded.Backspace, "Backspace key", connected) {
-                        actions.key("backspace")
-                    }
-                    Control(Icons.AutoMirrored.Rounded.KeyboardTab, "Tab key", connected) {
-                        actions.key("tab")
-                    }
-                    Control(Icons.Rounded.SpaceBar, "Space key", connected) { actions.key("space") }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton({ actions.text(value) }, enabled = connected && value.isNotBlank()) {
-                Text(if (state.textPending) "Sending…" else "Send text")
-            }
-        },
-        dismissButton = { TextButton(onDismiss) { Text("Done") } },
     )
 }
 

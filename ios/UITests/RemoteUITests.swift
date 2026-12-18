@@ -11,6 +11,39 @@ final class RemoteUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Reconnect"].exists)
     }
 
+    func testKeyboardFromRemoteSendsOneChordThenAnUnmodifiedKey() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "key-studio", "--capture-input"]
+        app.launch()
+        app.buttons["Keyboard"].tap()
+        app.buttons["PC keys"].tap()
+        app.buttons["Ctrl"].tap()
+        XCTAssertTrue(app.buttons["Ctrl"].isSelected)
+        app.buttons["key-lineHome"].tap()
+        XCTAssertFalse(app.buttons["Ctrl"].isSelected)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Input received: ctrl+lineHome"].waitForExistence(timeout: 5))
+        app.buttons["Keyboard"].tap()
+        app.buttons["PC keys"].tap()
+        app.buttons["key-lineHome"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Input received: lineHome"].waitForExistence(timeout: 5))
+    }
+
+    func testOlderAgentRetainsBasicKeysWithoutOfferingUnsupportedOnes() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "idle", "--capture-input"]
+        app.launch()
+        app.buttons["Keyboard"].tap()
+        app.buttons["PC keys"].tap()
+        XCTAssertFalse(app.buttons["Ctrl"].exists)
+        XCTAssertFalse(app.buttons["key-lineHome"].exists)
+        XCTAssertTrue(app.buttons["key-enter"].exists)
+        app.buttons["key-enter"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Input received: enter"].waitForExistence(timeout: 5))
+    }
+
     func testRemoteOpensOnTrackpad() {
         let app = XCUIApplication()
         app.launch()

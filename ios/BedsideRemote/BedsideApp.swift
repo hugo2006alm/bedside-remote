@@ -10,7 +10,7 @@ struct BedsideApp: App {
         WindowGroup {
             RootView(model: model)
                 .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
-                .tint(Color(red: 0.67, green: 0.49, blue: 0.24))
+                .tint(Desk.accent)
                 .onChange(of: phase, initial: true) { _, value in model.setActive(value != .background) }
         }
     }
@@ -98,53 +98,64 @@ private struct RemoteView: View {
     }
 
     var body: some View {
-        GeometryReader { size in
-            VStack(spacing: 8) {
-                if !model.connected {
-                    Button(connectionTitle, action: devices).frame(minHeight: 44)
-                } else if let name = model.current?.name {
-                    Text(name).font(.footnote).lineLimit(1)
-                        .foregroundStyle(.secondary)
+        GeometryReader { proxy in
+            let compact = proxy.size.height < 500 || textSize.isAccessibilitySize
+            VStack(alignment: .leading, spacing: 12) {
+                if !compact { deskHeader }
+                ZStack(alignment: .bottomLeading) {
+                    Desk.ink
+                    Platter(connected: model.connected)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Touchpad").font(.system(.title, design: .serif))
+                        Text(model.connected ? "Slide to move · Tap to click" : "Pair a computer to start")
+                            .font(.footnote.weight(.medium)).foregroundStyle(Desk.signal)
+                    }.padding(18).accessibilityHidden(true).allowsHitTesting(false)
+                    Trackpad(enabled: model.connected && visible && sheet == nil && phase == .active, supportsDrag: model.supportsDrag,
+                             sensitivity: min(3, max(0.5, sensitivity)), haptics: haptics, deviceID: model.selectedID) {
+                        model.send($0, $1)
+                    }
                 }
-
-                Trackpad(enabled: model.connected && visible && sheet == nil && phase == .active, supportsDrag: model.supportsDrag,
-                         sensitivity: min(3, max(0.5, sensitivity)), haptics: haptics, deviceID: model.selectedID) {
-                    model.send($0, $1)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 26))
-                .overlay {
-                    Image(systemName: "hand.point.up.left")
-                        .font(.largeTitle).foregroundStyle(.tertiary)
-                        .accessibilityHidden(true).allowsHitTesting(false)
-                }
-
-                HStack {
-                    icon("Keyboard", "keyboard") { sheet = .keyboard }
-                    icon("Windows Escape", "escape") { model.send("input.key", ["key": "escape"]) }
-                    Menu("Open media apps", systemImage: "square.grid.2x2") {
-                        ForEach(model.catalog?.apps ?? []) { app in
-                            Button(app.name) { model.send("app.launch", ["appId": app.appId]) }
+                .foregroundStyle(Desk.pearl)
+                .frame(height: compact ? max(90, min(148, proxy.size.height * 0.35)) : max(174, min(390, proxy.size.height * (model.snapshot?.playback == nil ? 0.48 : 0.32))))
+                .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if compact { deskHeader }
+                        VStack(spacing: 0) {
+                            HStack(spacing: 0) {
+                                icon("Keyboard", "keyboard") { sheet = .keyboard }
+                                icon("Escape", "escape") { model.send("input.key", ["key": "escape"]) }
+                            }
+                            Divider()
+                            HStack(spacing: 0) {
+                                Menu {
+                                    ForEach(model.catalog?.apps ?? []) { app in
+                                        Button(app.name) { model.send("app.launch", ["appId": app.appId]) }
+                                    }
+                                } label: {
+                                    Label("Apps", systemImage: "square.grid.2x2").frame(maxWidth: .infinity, minHeight: 46)
+                                }
+                                .accessibilityLabel("Open media apps")
+                                .disabled(model.catalog?.apps.isEmpty != false)
+                                icon("Controls", "slider.horizontal.3") { sheet = .windows }
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+                        .disabled(!model.connected)
+                        if model.snapshot?.playback != nil || model.snapshot?.sessions.isEmpty == false {
+                            if compact {
+                                Button("Browser playback", systemImage: "play.square") { sheet = .playback }.frame(minHeight: 44)
+                            } else { PlaybackView(model: model) }
                         }
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .disabled(model.catalog?.apps.isEmpty != false)
-                    icon("Windows controls", "speaker.wave.2") { sheet = .windows }
-                }
-                .disabled(!model.connected)
-
-                if model.snapshot?.playback != nil || model.snapshot?.sessions.isEmpty == false {
-                    if size.size.height < 430 || textSize.isAccessibilitySize {
-                        Button("Browser playback") { sheet = .playback }.frame(minHeight: 44)
-                    } else {
-                        PlaybackView(model: model)
-                    }
-                }
+                }.scrollBounceBehavior(.basedOnSize)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 18).padding(.vertical, 8)
         }
+        .background(Desk.paper)
+        .onChange(of: model.selectedID) { _, _ in textDraft = ""; sheet = nil }
+        .onChange(of: model.connected) { _, online in if !online { sheet = nil } }
         .sheet(item: $sheet) { value in
             NavigationStack {
                 Group {
@@ -161,6 +172,24 @@ private struct RemoteView: View {
         }
     }
 
+    private var deskHeader: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("The listening desk").font(.system(.title2, design: .serif).weight(.medium))
+                    .accessibilityAddTraits(.isHeader)
+                Text(model.connected ? (model.current?.name ?? "Connected computer") : "No active connection")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if !model.connected {
+                Button(connectionTitle, action: devices).buttonStyle(.bordered).frame(minHeight: 44)
+            } else {
+                Button("Switch computer", systemImage: "desktopcomputer") { devices() }
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            }
+        }
+    }
+
     private var connectionTitle: String {
         if model.computers.isEmpty { return "Pair a computer" }
         if model.checkingComputers { return "Checking paired computers…" }
@@ -170,7 +199,7 @@ private struct RemoteView: View {
 
     private func icon(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol).labelStyle(.iconOnly)
+            Label(title, systemImage: symbol)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -178,56 +207,80 @@ private struct RemoteView: View {
     }
 
     private var keyboard: some View {
-        Form {
-            TextField("Text to send", text: $textDraft, axis: .vertical)
-                .lineLimit(2...6)
-            Button("Send text") {
-                let sent = textDraft
-                model.send("input.text", ["text": sent]) {
-                    if textDraft == sent { textDraft = "" }
-                }
-            }
-            .disabled(!model.connected || textDraft.isEmpty || textDraft.utf16.count > 4096 || model.pendingActions.contains("input.text"))
-            ForEach(["enter", "backspace", "tab", "space"], id: \.self) { key in
-                Button(key.capitalized) { model.send("input.key", ["key": key]) }
-                    .disabled(!model.connected)
+        let extended = model.catalog?.controls.contains("keyStudio") == true
+        return KeyStudio(extended: extended, connected: model.connected,
+                         sending: model.pendingActions.contains("input.text"), feedback: model.message, draft: $textDraft) {
+            let sent = textDraft
+            model.send("input.text", ["text": sent]) { if textDraft == sent { textDraft = "" } }
+        } stroke: { key, modifiers in
+            if extended {
+                model.send("input.keystroke", ["key": key, "modifiers": modifiers])
+            } else if KeyBank.legacy.contains(key), modifiers.isEmpty {
+                model.send("input.key", ["key": key == "start" ? "home" : key])
             }
         }
-        .navigationTitle("Keyboard")
     }
 
     private var windows: some View {
-        List {
-            Section("Windows media") {
-                Button("Play or pause") { media("playPause") }
-                Button("Previous") { media("previous") }
-                Button("Next") { media("next") }
-                Button("Seek back") { media("seekBackward") }
-                Button("Seek forward") { media("seekForward") }
-            }
-            Section("Volume") {
-                Button("Raise volume") { media("volumeUp") }
-                Button("Lower volume") { media("volumeDown") }
-                Button("Mute or unmute") { media("mute") }
-            }
-            Section("Windows navigation") {
-                Button("Start") { model.send("input.key", ["key": "home"]) }
-                directions(action: model.catalog?.controls.contains("desktopNavigation") == true ? "input.navigate" : "input.key")
-            }
-            if model.snapshot?.activeSessionId != nil {
-                Section("Browser navigation") { directions(action: "browser.navigate") }
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                PanelHeading(title: "PC controls", detail: model.current?.name ?? "Connect a computer to use these controls.")
+                Text("Playback").font(.headline)
+                HStack {
+                    icon("Previous", "backward.end") { media("previous") }
+                    icon("Play or pause", "playpause") { media("playPause") }
+                    icon("Next", "forward.end") { media("next") }
+                }.buttonStyle(.bordered)
+                if model.snapshot?.playback?.capabilities.contains("seek") == true {
+                    HStack { icon("Seek back", "gobackward.10") { media("seekBackward") }
+                        icon("Seek forward", "goforward.10") { media("seekForward") } }
+                }
+                Divider()
+                Text("Volume").font(.headline)
+                HStack {
+                    icon("Lower volume", "speaker.minus") { media("volumeDown") }
+                    icon("Mute", "speaker.slash") { media("mute") }
+                    icon("Raise volume", "speaker.plus") { media("volumeUp") }
+                }
+                Divider()
+                Text("Windows navigation").font(.headline)
+                pad(action: model.catalog?.controls.contains("desktopNavigation") == true ? "input.navigate" : "input.key")
+                Button("Windows Start", systemImage: "square.grid.2x2") { model.send("input.key", ["key": "home"]) }
+                    .frame(minHeight: 44)
+                if model.snapshot?.activeSessionId != nil {
+                    Divider()
+                    Text("Browser navigation").font(.headline)
+                    pad(action: "browser.navigate")
+                }
+            }.padding(18)
         }
+        .background(Desk.paper)
         .disabled(!model.connected)
         .navigationTitle("Windows controls")
     }
 
     private func media(_ command: String) { model.send("media.command", ["command": command]) }
 
-    private func directions(action: String) -> some View {
-        ForEach(["up", "left", "enter", "right", "down", "escape"], id: \.self) { key in
-            Button(key.capitalized) { model.send(action, ["key": key]) }
+    private func pad(action: String) -> some View {
+        VStack(spacing: 4) {
+            keyButton("Up", "chevron.up", "up", action)
+            HStack(spacing: 8) {
+                keyButton("Left", "chevron.left", "left", action)
+                keyButton("Enter", "return", "enter", action)
+                keyButton("Right", "chevron.right", "right", action)
+            }
+            keyButton("Down", "chevron.down", "down", action)
+            Button("Back", systemImage: "arrow.uturn.backward") { model.send(action, ["key": "escape"]) }
+                .frame(minHeight: 44)
+        }.frame(maxWidth: .infinity).padding(.vertical, 8).background(.background, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func keyButton(_ label: String, _ symbol: String, _ key: String, _ action: String) -> some View {
+        Button { model.send(action, ["key": key]) } label: {
+            Image(systemName: symbol).frame(width: 55, height: 44)
         }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(label)
     }
 }
 
@@ -258,7 +311,8 @@ private struct PlaybackView: View {
             }
         }
         .padding(8)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.vertical, 5)
+        .background(.background, in: RoundedRectangle(cornerRadius: 12))
         .onChange(of: model.snapshot?.activeSessionId) { _, _ in seek = nil }
     }
 

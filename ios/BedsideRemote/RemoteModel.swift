@@ -77,6 +77,7 @@ final class RemoteModel {
         connected = true
         selectedID = "preview"
         computers = [Computer(id: "preview", name: "Bedroom PC", endpoint: Endpoint("127.0.0.1", 8765)!, pin: "", token: "")]
+        if mode == "key-studio" { catalog = Catalog(version: 1, controls: ["keyStudio"], apps: []); return }
         if mode == "idle" { return }
         let youtube = mode == "youtube"
         let platform = youtube ? "youtube" : "netflix"
@@ -334,6 +335,16 @@ final class RemoteModel {
     }
 
     func send(_ action: String, _ payload: [String: Any] = [:], accepted: (() -> Void)? = nil) {
+        #if DEBUG && targetEnvironment(simulator)
+        if preview && CommandLine.arguments.contains("--capture-input") {
+            guard connected else { return }
+            if ["input.key", "input.keystroke"].contains(action), let key = payload["key"] as? String {
+                message = "Input received: " + ((payload["modifiers"] as? [String] ?? []) + [key]).joined(separator: "+")
+            }
+            accepted?()
+            return
+        }
+        #endif
         guard connected, socket != nil else { return }
         let id = UUID().uuidString.lowercased()
         let isMotion = action == "input.pointer" || action == "input.scroll" ||

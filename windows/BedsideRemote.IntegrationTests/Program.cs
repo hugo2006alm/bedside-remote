@@ -123,6 +123,20 @@ foreach (var startupEnabled in new[] { false, true })
     }
 }
 Check(WindowsStartup.IsValidInvocation(Array.Empty<string>()) && WindowsStartup.IsValidInvocation(new[] { "--startup" }) && !WindowsStartup.IsValidInvocation(new[] { "--startup", "unexpected" }) && !WindowsStartup.IsValidInvocation(new[] { "--unknown" }), "Startup invocation accepts exactly its fixed flag or a normal launch.");
+var chordPayload = JsonSerializer.SerializeToElement(new { key = "lineHome", modifiers = new[] { "ctrl", "shift" } });
+var stroke = PcStroke.Parse(chordPayload);
+var keyPacket = DesktopInput.StrokePacket(stroke, _ => false);
+Check(keyPacket.Select(x => (x.Data.Keyboard.VirtualKey, x.Data.Keyboard.Flags)).SequenceEqual(new (ushort, uint)[] { (0x11, 0), (0x10, 0), (0x24, 1), (0x24, 3), (0x10, 2), (0x11, 2) }), "Ctrl+Shift+Home is one ordered native batch with the extended navigation flag and reversed releases.");
+var chordCleanup = new List<DesktopInput.Input[]>();
+try { DesktopInput.SendBatch(keyPacket, inputs => { chordCleanup.Add(inputs); return (uint)Math.Min(inputs.Length, 2); }); throw new Exception("Partial chord was accepted."); }
+catch (InvalidOperationException) { Check(chordCleanup[1].Select(x => (x.Data.Keyboard.VirtualKey, x.Data.Keyboard.Flags)).SequenceEqual(new (ushort, uint)[] { (0x10, 2), (0x11, 2) }), "Partial delivery releases exactly the modifiers this batch pressed."); }
+try { DesktopInput.StrokePacket(stroke, key => key == 0x11); throw new Exception("Physical modifier interference accepted."); }
+catch (InvalidOperationException) { checks++; }
+foreach (var blocked in new[] { new { key = "delete", modifiers = new[] { "ctrl", "alt" } }, new { key = "l", modifiers = new[] { "win" } } })
+{
+    try { DesktopInput.StrokePacket(PcStroke.Parse(JsonSerializer.SerializeToElement(blocked)), _ => false); throw new Exception("Reserved system chord was delivered."); }
+    catch (InvalidOperationException) { checks++; }
+}
 var startupKeyPath = @"Software\BedsideRemote-StartupTests-" + Guid.NewGuid().ToString("N");
 try
 {
@@ -139,6 +153,7 @@ try
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Check((string?)startupKey.GetValue("BedsideRemote") == "legacy-registration" && startupStorage.Read<Settings>("settings.json") == new Settings(9123, false, true), "Failed persistence restores the previous login registration and saved settings."); }
 }
 finally { Registry.CurrentUser.DeleteSubKeyTree(startupKeyPath, false); }
+PcStroke? observedStroke = null;
 var engine = new Engine(storage, desktopInputAsync: async (command, cancellation) =>
 {
     if (blockText && command.Action == "input.text")
@@ -147,6 +162,7 @@ var engine = new Engine(storage, desktopInputAsync: async (command, cancellation
         try { await Task.Delay(Timeout.Infinite, cancellation); }
         finally { textStopped.TrySetResult(); }
     }
+    else if (command.Action == "input.keystroke") observedStroke = PcStroke.Parse(command.Payload);
     else Interlocked.Increment(ref injectedInputs);
 });
 var server = new RemoteServer(storage, engine);
@@ -160,7 +176,7 @@ var nativePipeName = isolatedNative ? "BedsideRemote-tests-" + Guid.NewGuid().To
 var nativeTask = new NativeBridge(engine, nativePipeName).ListenAsync(token);
 try
 {
-    await server.StartAsync(port, certificate, token);
+    await server.StartAsync(port, certificate, token, loopbackOnly: true);
     using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, cert, _, _) => cert != null && CryptographicOperations.FixedTimeEquals(SHA256.HashData(cert.RawData), pin) };
     using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://127.0.0.1:{port}") };
     var health = await http.GetFromJsonAsync<JsonElement>("/health", token);
@@ -184,6 +200,7 @@ try
         using var appResponse = await http.SendAsync(appRequest, token);
         var catalog = await appResponse.Content.ReadFromJsonAsync<JsonElement>(token);
         Check(appResponse.IsSuccessStatusCode && catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "drag") && catalog.GetProperty("apps").EnumerateArray().Any(item => item.GetProperty("appId").GetString() == "youtube"), "Authenticated app catalog exposes fixed identities and optional controls without changing state snapshots.");
+        Check(catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "keyStudio"), "Extended keys are advertised by the authenticated companion.");
         try { engine.Apps.Launch("powershell.exe"); throw new Exception("Arbitrary app was launched."); }
         catch (InvalidOperationException) { checks++; }
     }
@@ -201,6 +218,13 @@ try
     await SendCommand(socket, nowId, 1, "youtube.enqueue", new { url = "https://youtu.be/dQw4w9WgXcQ?si=test", mode = "now" });
     var openNow = await ReadNative(native);
     Check(openNow.GetProperty("command").GetString() == "openYoutube" && openNow.GetProperty("url").GetString() == "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Canonical YouTube open dispatch.");
+    using (var keyboard = await ConnectSocket(credential))
+    {
+        await Read(keyboard);
+        var shortcutId = Guid.NewGuid().ToString();
+        await SendCommand(keyboard, shortcutId, 1, "input.keystroke", new { key = "c", modifiers = new[] { "ctrl" } });
+        Check((await Ack(keyboard, shortcutId)).GetProperty("ok").GetBoolean() && observedStroke?.Key == new PcKey(0x43) && observedStroke.Modifiers.SequenceEqual(new[] { new PcKey(0x11) }), "A paired phone can send Ctrl+C through authenticated WSS to the bounded input adapter without touching the actual Windows desktop.");
+    }
     var responsiveId = Guid.NewGuid().ToString(); var responsiveStart = System.Diagnostics.Stopwatch.StartNew();
     await SendCommand(socket, responsiveId, 2, "input.key", new { key = "up" });
     Check((await Ack(socket, responsiveId)).GetProperty("ok").GetBoolean() && responsiveStart.Elapsed < TimeSpan.FromSeconds(3) && injectedInputs == 1, "Universal command acknowledged promptly while browser open is pending; injected test delegate never touches desktop.");

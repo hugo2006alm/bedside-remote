@@ -23,6 +23,8 @@ CI uses the pinned Xcode and XcodeGen versions listed in the workflow. On macOS 
 
 Drag one finger to move, tap to click, use two fingers for right-click or scrolling, and double-tap and hold to drag. The Windows controls sheet includes volume, media, Start and directional navigation. The selected browser session appears below the touchpad. Playback and episode buttons follow the capabilities reported by the browser. A short-screen or accessibility-size layout opens playback in a sheet. Settings offers System, Light and Dark themes and optional haptics.
 
+**Keyboard:** choose **Write text** to send Unicode (including accents and emoji) to the Windows field that already has focus. Choose **PC keys** for navigation, function keys F1–F24, letters, digits, symbols and a number pad. Tap Ctrl, Alt, Shift or Win, then one key; the modifiers release automatically. **Edit shortcuts** offers Copy, Paste, Cut, Undo and Select all on the PC itself, without transferring its clipboard. Update the Windows agent to unlock the full layout. Fn and secure-desktop actions are not available.
+
 Paste an official YouTube video URL in **Queue** and select **Play now**, **Play next** or **Add to queue**. Shortcuts can pass a URL to **Prepare a YouTube link**. A shortcut can also URL-encode a link as the `url` parameter of `bedsideremote://youtube?url=…` and open that URL. Both routes only prepare a draft. Confirm the desired operation inside Remote. The initial SideStore package contains the main app only. Direct YouTube share-sheet integration remains pending validation of shared storage and signing privileges for an embedded Share Extension.
 
 ## Physical acceptance

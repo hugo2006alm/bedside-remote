@@ -124,6 +124,33 @@ class RemoteAccessibilityTest {
     }
 
     @Test
+    fun keyStudioEmitsOneAtomicShortcutAndClearsTheModifier() {
+        val received = mutableListOf<Pair<String, List<String>>>()
+        compose.setContent {
+            BedsideTheme {
+                KeyboardDialog(
+                    AppState(
+                        status = ConnectionStatus.CONNECTED,
+                        catalog = AgentCatalog(controls = listOf("keyStudio")),
+                    ),
+                    RemoteActions(stroke = { key, mods -> received += key to mods }),
+                    {},
+                )
+            }
+        }
+        compose.onNodeWithText("PC keys").performClick()
+        compose.onNodeWithText("Ctrl").performClick()
+        compose.onNodeWithText("Home").performScrollTo().performClick()
+        compose.onNodeWithText("Home").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(
+                listOf("lineHome" to listOf("ctrl"), "lineHome" to emptyList<String>()),
+                received,
+            )
+        }
+    }
+
+    @Test
     fun keyboardKeepsRejectedDraftAndClearsOnlyAfterAcceptedAcknowledgement() {
         val state = mutableStateOf(AppState(status = ConnectionStatus.CONNECTED))
         compose.setContent {
