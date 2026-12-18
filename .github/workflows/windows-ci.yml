@@ -152,9 +152,11 @@ jobs:
           if ($signed -and (!$env:AGENT_THUMBPRINT -or $env:AGENT_THUMBPRINT -ne $env:INSTALLER_THUMBPRINT)) { throw 'Agent and installer publisher identities differ.' }
           @{ component = 'windows'; signed = $signed; provider = $env:PROVIDER; certificateThumbprint = $env:AGENT_THUMBPRINT; reason = $(if ($signed) { '' } else { 'Trusted Windows signing is not configured.' }) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-signing.json') -Encoding utf8
       - name: Verify the signed Firefox handoff with normal browser consent
+        id: firefox-consent
         shell: powershell
         run: ./windows/installer/firefox-consent-smoke.ps1 -EvidenceDirectory "$env:RUNNER_TEMP/bedside-browser-evidence"
       - name: Verify the signed companion in Zen and current-user native host
+        if: always() && (steps.firefox-consent.outcome == 'success' || steps.firefox-consent.outcome == 'failure')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

@@ -19,6 +19,7 @@ $prefs = @(
     'user_pref("browser.shell.checkDefaultBrowser", false);'
     'user_pref("browser.startup.homepage_override.mstone", "ignore");'
     'user_pref("browser.startup.firstrunSkipsHomepage", true);'
+    'user_pref("accessibility.uia.enable", true);'
 )
 $prefs | Set-Content -LiteralPath (Join-Path $profile.FullName 'user.js') -Encoding ascii
 # The signed public predecessor uses the same canonical inline GitHub XPI flow.
@@ -26,20 +27,26 @@ $prefs | Set-Content -LiteralPath (Join-Path $profile.FullName 'user.js') -Encod
 $url = 'https://github.com/hugo2006alm/bedside-remote/releases/download/v0.5.1-alpha.1/bedside-remote-extension-v0.5.1-alpha.1.xpi'
 $p = Start-Process -FilePath $exe -ArgumentList @('-no-remote', '-new-instance', '-profile', ('"' + $profile.FullName + '"'), '-new-tab', ('"' + $url + '"')) -PassThru
 try {
-    $windowCondition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'MozillaWindowClass'
-    )
     $until = [DateTime]::UtcNow.AddSeconds(55)
     $found = $false
     $labels = @()
     $consents = 0
+    $diagnostic = [System.Collections.Generic.List[string]]::new()
     do {
         $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-            [System.Windows.Automation.TreeScope]::Children, $windowCondition
+            [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition
         )
         $owners = @(Get-CimInstance Win32_Process -Filter "Name='$exeName'" |
-            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profile.FullName) } |
+            Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($profile.FullName, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
             ForEach-Object { [int]$_.ProcessId })
+        $owners = @($owners + $p.Id | Select-Object -Unique)
+        $liveWindows = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exeName)) -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -in $owners } |
+            ForEach-Object { "$($_.Id): $($_.MainWindowTitle) HWND=$($_.MainWindowHandle)" })
+        if ($liveWindows) {
+            $line = ($liveWindows -join '; ')
+            if (-not $diagnostic.Contains($line)) { $diagnostic.Add($line) }
+        }
         $elements = @(foreach ($window in $windows) {
             try {
                 if ($window.Current.ProcessId -notin $owners) { continue }
@@ -63,8 +70,19 @@ try {
 
     if ($EvidenceDirectory) {
         New-Item -Path $EvidenceDirectory -ItemType Directory -Force | Out-Null
-        $labels | Where-Object { $_ -match '(?i)Bedside|addin|add.on|install|add$|permission' } |
-            Select-Object -Unique -First 30 | Set-Content -LiteralPath (Join-Path $EvidenceDirectory "$Browser-consent.txt") -Encoding utf8
+        $interesting = @($labels | Where-Object { $_ -match '(?i)Bedside|addon|add.on|install|add$|permission|continue|blocked|prevented' } | Select-Object -Unique -First 30)
+        @("Profile test browser: $Browser; windows probed: $($diagnostic.Count); accessible labels: $($labels.Count)") +
+            @($diagnostic) + $interesting | Set-Content -LiteralPath (Join-Path $EvidenceDirectory "$Browser-consent.txt") -Encoding utf8
+        try {
+            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $shot = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+            $graphics = [System.Drawing.Graphics]::FromImage($shot)
+            try {
+                $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $shot.Save((Join-Path $EvidenceDirectory "$Browser-consent.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose(); $shot.Dispose() }
+        } catch { Write-Output "Runner desktop capture was unavailable." }
     }
     if (-not $found) { throw "$Browser did not offer normal Add Bedside Remote consent for the signed XPI link." }
     "$Browser signed-companion prompt observed. Browser approval gestures performed: $consents."
@@ -83,7 +101,7 @@ try {
 }
 finally {
     Get-CimInstance Win32_Process -Filter "Name='$exeName'" |
-        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profile.FullName) } |
+        Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($profile.FullName, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
         ForEach-Object {
             $owned = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
             if ($owned) {
