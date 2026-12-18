@@ -13,9 +13,9 @@ public static class Program
     public static int Main(string[] args)
     {
         if (NativeBridge.IsNativeInvocation(args)) return NativeBridge.RunHostAsync(args).GetAwaiter().GetResult();
-        if (WindowsStartup.IsSetupStartup(args)) return EnableStartupFromSetup();
-        if (!WindowsStartup.IsValidInvocation(args)) return 2;
         var user = WindowsIdentity.GetCurrent().User!.Value;
+        if (WindowsStartup.IsSetupStartup(args)) return EnableStartupFromSetup(user);
+        if (!WindowsStartup.IsValidInvocation(args)) return 2;
         using var activation = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\BedsideRemote-Activate-" + user);
         using var mutex = new Mutex(true, "Local\\BedsideRemote-" + user, out var created);
         if (!created) { if (!WindowsStartup.IsStartup(args)) activation.Set(); return 0; }
@@ -71,14 +71,20 @@ public static class Program
     // The per-user installer calls this exact local command only after a new user opts in.
     // It shares the ordinary Preferences writer, never starts a second agent, and
     // refuses to overwrite an existing settings choice on upgrade.
-    private static int EnableStartupFromSetup()
+    private static int EnableStartupFromSetup(string user)
     {
         try
         {
-            var storage = new Storage();
-            if (storage.Read<Settings>("settings.json") is not null) return 0;
-            WindowsStartup.Save(storage, new Settings { Startup = true, StartMinimized = true });
-            return 0;
+            using var running = new Mutex(true, "Local\\BedsideRemote-" + user, out var created);
+            if (!created) return 0;
+            try
+            {
+                var storage = new Storage();
+                if (File.Exists(Path.Combine(storage.Root, "settings.json"))) return 0;
+                WindowsStartup.Save(storage, new Settings { Startup = true, StartMinimized = true });
+                return 0;
+            }
+            finally { running.ReleaseMutex(); }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or System.Text.Json.JsonException)
         {

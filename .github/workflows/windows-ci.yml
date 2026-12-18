@@ -154,6 +154,42 @@ jobs:
       - name: Verify the signed Firefox handoff with normal browser consent
         shell: powershell
         run: ./windows/installer/firefox-consent-smoke.ps1 -EvidenceDirectory "$env:RUNNER_TEMP/bedside-browser-evidence"
+      - name: Verify the signed companion in Zen and current-user native host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zenInstaller = Join-Path $env:RUNNER_TEMP 'zen-1.27b-fixture.exe'
+          Invoke-WebRequest -Uri 'https://github.com/zen-browser/desktop/releases/download/1.27b/zen.installer.exe' -OutFile $zenInstaller
+          if ((Get-FileHash -LiteralPath $zenInstaller).Hash -ine 'bc05cf0804a07588e155ebe148a7b7382b1b458aab5466c7ff6e88efcf4815e4') { throw 'Zen release checksum mismatch.' }
+          $publisher = Get-AuthenticodeSignature -LiteralPath $zenInstaller
+          if ($publisher.Status -ne 'Valid' -or $publisher.SignerCertificate.Subject -notmatch 'OSCAR GONZALEZ MORENO') { throw 'Zen installer publisher verification failed.' }
+          $zenSetup = Start-Process -FilePath $zenInstaller -ArgumentList @('/S', '/PreventRebootRequired=true') -Wait -WindowStyle Hidden -PassThru
+          if ($zenSetup.ExitCode -ne 0) { throw 'The verified Zen fixture could not be installed.' }
+          $zenBinary = Join-Path $env:ProgramFiles 'Zen Browser/zen.exe'
+          if ((Get-Item -LiteralPath $zenBinary).VersionInfo.ProductVersion -ne '1.27b') { throw 'Unexpected Zen version.' }
+          $bedside = Join-Path $env:GITHUB_WORKSPACE "artifacts/bedside-remote-windows-x64-v$env:APP_VERSION-setup.exe"
+          $target = Join-Path $env:RUNNER_TEMP 'bedside-zen-host'
+          $evidence = Join-Path $env:RUNNER_TEMP 'bedside-browser-evidence'
+          $probe = Join-Path (New-Item -Path $evidence -ItemType Directory -Force).FullName 'zen-bridge'
+          $pipe = $null
+          try {
+            $setup = Start-Process -FilePath $bedside -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"") -WindowStyle Hidden -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw 'Bedside browser test installation failed.' }
+            $harness = Join-Path $env:GITHUB_WORKSPACE 'windows/BedsideRemote.IntegrationTests/bin/Release/net10.0-windows/BedsideRemote.IntegrationTests.dll'
+            $pipe = Start-Process -FilePath 'dotnet.exe' -ArgumentList @("`"$harness`"", '--wait-browser-handshake', "`"$probe`"") -WindowStyle Hidden -PassThru
+            $until = [DateTime]::UtcNow.AddSeconds(12)
+            while (-not (Test-Path -LiteralPath "$probe.ready") -and [DateTime]::UtcNow -lt $until -and -not $pipe.HasExited) { Start-Sleep -Milliseconds 250 }
+            if (-not (Test-Path -LiteralPath "$probe.ready")) { throw 'Handshake fixture did not start.' }
+            powershell.exe -NoProfile -File ./windows/installer/firefox-consent-smoke.ps1 -Browser Zen -EvidenceDirectory "$evidence"
+            if ($LASTEXITCODE -ne 0) { throw 'Zen consent or native messaging failed.' }
+          } finally {
+            if ($pipe -and -not $pipe.HasExited) { $pipe.Kill() }
+            $uninstall = Join-Path $target 'unins000.exe'
+            if (Test-Path -LiteralPath $uninstall) {
+              $removed = Start-Process -FilePath $uninstall -ArgumentList @('/VERYSILENT', '/NORESTART') -WindowStyle Hidden -Wait -PassThru
+              if ($removed.ExitCode -ne 0) { throw 'Browser test uninstall failed.' }
+            }
+          }
       - name: Upload browser consent evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -11,7 +11,9 @@ $hostKey = 'HKCU:\Software\Mozilla\NativeMessagingHosts\com.bedside.remote'
 $edgeHostKey = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.bedside.remote'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6036D5F6-3B81-41FC-9943-C6E98D1855D8}_is1'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-function Get-AgentRunEntry { (Get-ItemPropertyValue -Path $runKey -Name 'BedsideRemote' -ErrorAction SilentlyContinue) }
+function Get-AgentRunEntry {
+    if (Test-Path -LiteralPath $runKey) { (Get-Item -LiteralPath $runKey).GetValue('BedsideRemote') }
+}
 if ((Get-AgentRunEntry) -or (Test-Path -LiteralPath $hostKey) -or (Test-Path -LiteralPath $edgeHostKey) -or (Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $smokePath)) {
     throw 'An existing installation, native registration or target directory is present. Refusing to overwrite it.'
 }
@@ -37,6 +39,20 @@ try {
     $runCommand = '"' + (Join-Path $smokePath 'BedsideRemote.exe') + '" --startup'
     if ($saved.startup -ne $true -or $saved.startMinimized -ne $true -or (Get-AgentRunEntry) -cne $runCommand) {
         throw 'Fresh opt-in did not register the agent at sign-in or save tray startup settings.'
+    }
+    # The exact startup helper must not overwrite data while an agent instance is active.
+    $settingsCheck = "$settingsPath.setup-smoke-hold"
+    Move-Item -LiteralPath $settingsPath -Destination $settingsCheck
+    $identityUser = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $agentMutex = [Threading.Mutex]::new($true, "Local\BedsideRemote-$($identityUser.User.Value)")
+    try {
+        Invoke-Silent (Join-Path $smokePath 'BedsideRemote.exe') @('--setup-enable-startup')
+        if ((Test-Path -LiteralPath $settingsPath) -or (Get-AgentRunEntry) -cne $runCommand) { throw 'Startup helper interfered with a running agent.' }
+    } finally {
+        $agentMutex.ReleaseMutex()
+        $agentMutex.Dispose()
+        $identityUser.Dispose()
+        Move-Item -LiteralPath $settingsCheck -Destination $settingsPath -Force
     }
     # Opaque stand-ins for existing device data. Setup must never parse or touch these files.
     $fixtures = @{$paired = 'paired-fixture-preserved'; $identity = 'identity-fixture-preserved'}
