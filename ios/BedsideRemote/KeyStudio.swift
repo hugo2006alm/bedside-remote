@@ -99,7 +99,7 @@ struct KeyStudio: View {
                     }
                     Divider()
                     Text("Quick keys").font(.headline)
-                    keyGrid([RemoteKey("enter","Enter"), RemoteKey("backspace","Backspace"), RemoteKey("tab","Tab"), RemoteKey("escape","Esc")])
+                    keyGrid([RemoteKey("enter","Enter"), RemoteKey("backspace","Backspace"), RemoteKey("tab","Tab"), RemoteKey("space","Space"), RemoteKey("escape","Esc")])
                 }
             }.padding(18)
         }

@@ -124,6 +124,22 @@ class RemoteAccessibilityTest {
     }
 
     @Test
+    fun writeModeRetainsQuickSpace() {
+        val sent = mutableListOf<String>()
+        compose.setContent {
+            BedsideTheme {
+                KeyboardDialog(
+                    AppState(status = ConnectionStatus.CONNECTED),
+                    RemoteActions(key = { sent.add(it) }),
+                    {},
+                )
+            }
+        }
+        compose.onNodeWithText("Space").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("space"), sent) }
+    }
+
+    @Test
     fun keyStudioEmitsOneAtomicShortcutAndClearsTheModifier() {
         val received = mutableListOf<Pair<String, List<String>>>()
         compose.setContent {
