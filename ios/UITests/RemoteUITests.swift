@@ -23,6 +23,7 @@ final class RemoteUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Ctrl"].isSelected)
         app.buttons["Done"].tap()
         XCTAssertTrue(app.staticTexts["Input received: ctrl+lineHome"].waitForExistence(timeout: 5))
+        app.buttons["Dismiss notice"].tap()
         app.buttons["Keyboard"].tap()
         app.buttons["PC keys"].tap()
         app.buttons["key-lineHome"].tap()
@@ -59,6 +60,87 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["remote-computer"].firstMatch.exists)
         settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].exists)
+    }
+
+    func testTouchBarVisibleButInactiveBeforePairing() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "disconnected"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Pair a computer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["open-touch-bar"].exists)
+        XCTAssertFalse(app.buttons["open-touch-bar"].isEnabled)
+        XCTAssertFalse(app.buttons["touch-bar-playPause"].isEnabled)
+    }
+
+    func testTouchBarSendsWindowsSeekWithoutBrowserAndKeepsNavigation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "touch-bar-idle", "--capture-input"]
+        app.launch()
+        let seek = app.buttons["touch-bar-seekForward"]
+        XCTAssertTrue(seek.waitForExistence(timeout: 10))
+        XCTAssertTrue(seek.isHittable)
+        seek.tap()
+        XCTAssertTrue(app.staticTexts["Action received: media.command/seekForward"].waitForExistence(timeout: 5))
+        app.buttons["Dismiss notice"].tap()
+        app.buttons["open-touch-bar"].tap()
+        XCTAssertTrue(app.navigationBars["Touch Bar"].exists)
+        XCTAssertTrue(app.buttons["Seek back"].exists)
+        let navigation = app.buttons["nav-input.navigate-up"]
+        if !navigation.isHittable { app.scrollViews["touch-bar-controls"].swipeUp() }
+        XCTAssertTrue(navigation.isHittable)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Touch Bar and Windows navigation"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        navigation.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Action received: input.navigate/up"].waitForExistence(timeout: 5))
+    }
+
+    func testWindowsSeekStaysAvailableWithAnActiveBrowserWithoutSeek() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "netflix-no-browser-seek", "--capture-input"]
+        app.launch()
+        let seek = app.buttons["touch-bar-seekBackward"]
+        XCTAssertTrue(seek.waitForExistence(timeout: 10))
+        XCTAssertTrue(seek.isHittable)
+        seek.tap()
+        XCTAssertTrue(app.staticTexts["Action received: media.command/seekBackward"].waitForExistence(timeout: 5))
+        app.buttons["Dismiss notice"].tap()
+        app.buttons["open-touch-bar"].tap()
+        let browserNavigation = app.buttons["nav-browser.navigate-left"]
+        for _ in 0..<4 where !browserNavigation.isHittable { app.scrollViews["touch-bar-controls"].swipeUp() }
+        XCTAssertTrue(browserNavigation.isHittable)
+        browserNavigation.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Action received: browser.navigate/left"].waitForExistence(timeout: 5))
+    }
+
+    func testQuickSpaceRestoredAlongsideTheNewKeyboard() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "key-studio", "--capture-input"]
+        app.launch()
+        let keyboard = app.buttons["Keyboard"]
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+        if !keyboard.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        keyboard.tap()
+        app.buttons["key-space"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Input received: space"].waitForExistence(timeout: 5))
+    }
+
+    func testCompactLargeTextKeepsTrackpadAndTouchBarReachable() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "touch-bar-idle", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
+        app.launch()
+        let trackpad = app.descendants(matching: .any)["Computer trackpad"].firstMatch
+        XCTAssertTrue(trackpad.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(trackpad.frame.height, 85)
+        let touchBar = app.buttons["open-touch-bar"]
+        if !touchBar.isHittable { app.scrollViews["remote-actions"].swipeUp() }
+        XCTAssertTrue(touchBar.isHittable)
+        touchBar.tap()
+        XCTAssertTrue(app.navigationBars["Touch Bar"].exists)
     }
 
     func testRemoteOpensOnTrackpad() {

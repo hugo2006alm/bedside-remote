@@ -150,6 +150,7 @@ private struct RemoteView: View {
                             deskHeader
                             RemoteNotice(model: model)
                         }
+                        touchBar
                         VStack(spacing: 0) {
                             HStack(spacing: 0) {
                                 icon("Keyboard", "keyboard") { sheet = .keyboard }
@@ -166,7 +167,7 @@ private struct RemoteView: View {
                                 }
                                 .accessibilityLabel("Open media apps")
                                 .disabled(model.catalog?.apps.isEmpty != false)
-                                icon("Controls", "slider.horizontal.3") { sheet = .windows }
+                                icon("Start", "square.grid.2x2.fill") { model.send("input.key", ["key": "home"]) }
                             }
                         }
                         .font(.subheadline.weight(.semibold))
@@ -179,6 +180,7 @@ private struct RemoteView: View {
                         }
                     }
                 }.scrollBounceBehavior(.basedOnSize)
+                    .accessibilityIdentifier("remote-actions")
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
         }
@@ -240,6 +242,50 @@ private struct RemoteView: View {
         .buttonStyle(.plain)
     }
 
+    private var touchBar: some View {
+        VStack(spacing: 0) {
+            Button {
+                sheet = .windows
+            } label: {
+                HStack(spacing: 8) {
+                    Label("Touch Bar", systemImage: "rectangle.split.3x1").font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                }.frame(minHeight: 44).padding(.horizontal, 12).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Open all media, Windows and browser navigation controls")
+            .accessibilityIdentifier("open-touch-bar")
+            Divider()
+            HStack(spacing: 0) {
+                barCommand("Previous", "backward.end", "previous")
+                barCommand("Seek back", "gobackward.10", "seekBackward")
+                barCommand("Play or pause", "playpause.fill", "playPause")
+                barCommand("Seek forward", "goforward.10", "seekForward")
+                barCommand("Next", "forward.end", "next")
+            }
+            Divider()
+            HStack(spacing: 0) {
+                barCommand("Lower volume", "speaker.minus", "volumeDown")
+                barCommand("Mute or unmute", "speaker.slash", "mute")
+                barCommand("Raise volume", "speaker.plus", "volumeUp")
+            }
+        }
+        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+        .disabled(!model.connected)
+    }
+
+    private func barCommand(_ title: String, _ symbol: String, _ command: String) -> some View {
+        Button {
+            media(command)
+        } label: {
+            Image(systemName: symbol).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("touch-bar-\(command)")
+    }
+
     private var keyboard: some View {
         let extended = model.catalog?.controls.contains("keyStudio") == true
         return KeyStudio(extended: extended, connected: model.connected,
@@ -265,9 +311,9 @@ private struct RemoteView: View {
                     icon("Play or pause", "playpause") { media("playPause") }
                     icon("Next", "forward.end") { media("next") }
                 }.buttonStyle(.bordered)
-                if model.snapshot?.playback?.capabilities.contains("seek") == true {
-                    HStack { icon("Seek back", "gobackward.10") { media("seekBackward") }
-                        icon("Seek forward", "goforward.10") { media("seekForward") } }
+                HStack {
+                    icon("Seek back", "gobackward.10") { media("seekBackward") }
+                    icon("Seek forward", "goforward.10") { media("seekForward") }
                 }
                 Divider()
                 Text("Volume").font(.headline)
@@ -290,7 +336,9 @@ private struct RemoteView: View {
         }
         .background(Desk.paper)
         .disabled(!model.connected)
-        .navigationTitle("Windows controls")
+        .accessibilityIdentifier("touch-bar-controls")
+        .navigationTitle("Touch Bar")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func media(_ command: String) { model.send("media.command", ["command": command]) }
@@ -315,6 +363,7 @@ private struct RemoteView: View {
         }
         .buttonStyle(.bordered)
         .accessibilityLabel(label)
+        .accessibilityIdentifier("nav-\(action)-\(key)")
     }
 }
 

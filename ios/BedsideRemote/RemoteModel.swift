@@ -83,10 +83,15 @@ final class RemoteModel {
             return
         }
         if mode == "key-studio" { catalog = Catalog(version: 1, controls: ["keyStudio"], apps: []); return }
+        if mode == "touch-bar-idle" {
+            catalog = Catalog(version: 1, controls: ["desktopNavigation", "keyStudio"], apps: [])
+            return
+        }
         if mode == "idle" { return }
         let youtube = mode == "youtube"
         let platform = youtube ? "youtube" : "netflix"
         var capabilities = ["playPause", "seek", "fullscreen"]
+        if mode == "netflix-no-browser-seek" { capabilities.removeAll { $0 == "seek" } }
         if mode == "netflix-actions" {
             capabilities += ["skipIntro", "nextEpisode", "audio"]
         }
@@ -357,6 +362,8 @@ final class RemoteModel {
             guard connected else { return }
             if ["input.key", "input.keystroke"].contains(action), let key = payload["key"] as? String {
                 message = "Input received: " + ((payload["modifiers"] as? [String] ?? []) + [key]).joined(separator: "+")
+            } else if let command = (payload["command"] ?? payload["key"]) as? String {
+                message = "Action received: \(action)/\(command)"
             }
             accepted?()
             return

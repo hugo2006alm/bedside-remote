@@ -130,7 +130,9 @@ internal fun KeyboardDialog(state: AppState, actions: RemoteActions, onDismiss: 
                 }
                 HorizontalDivider()
                 KeyRows(
-                    navigation.filter { it.first in setOf("enter", "escape", "backspace", "tab") },
+                    navigation.filter {
+                        it.first in setOf("enter", "escape", "backspace", "tab", "space")
+                    },
                     ready,
                     actions.key,
                 )
