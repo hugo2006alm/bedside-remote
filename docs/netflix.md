@@ -4,8 +4,10 @@ Zen shares Firefox source but does not inherit its Widevine license. [Zen docume
 
 The installed Netflix package `4DF9E0F8.Netflix` version 7.0.8.0 declares `Microsoft.MicrosoftEdge.Stable` as its host and a PWA application in its package manifest. [Netflix confirms its Windows app requires Edge](https://help.netflix.com/en/node/23931). [Microsoft documents extensions in PWA windows](https://learn.microsoft.com/microsoft-edge/progressive-web-apps/ux). Integration uses Edge; it does not modify a Netflix executable.
 
-$11. Start Bedside Remote Setup and select **Edge** alongside Zen/Firefox if both are used. If Edge is not offered because approval is pending, there is no supported Edge add-on for that build. The PC remote still works independently.
-2. Finish Setup, then choose **Get** and **Add extension** in Microsoft Edge Add-ons. Use the Edge profile hosting Netflix (usually Default) and Edge 148+. No Developer mode or extension ZIP is needed.
+## Setup
+
+1. Start Bedside Remote Setup and select **Microsoft Edge** for the Windows Netflix app and **Zen** if you use it for YouTube. If Edge is not offered because approval is pending, there is no supported Edge add-on for that build. The PC remote still works independently.
+2. Finish Setup. It opens the certified listing in **Microsoft Edge itself**, not the Windows default browser. If Setup finds the Netflix Store PWA under Edge's Default profile, it opens the listing there. Choose **Get** and **Add extension** in the profile that hosts Netflix (Edge 148+). No Developer mode or extension ZIP is needed. A link clicked outside Setup can open your default browser; if needed, paste the address into Edge itself.
 3. The toolbar popup should say **Windows agent connected**. If registration is missing, run the browser integration repair script with **-Browser Edge** in your normal PowerShell after installing the store-enabled agent.
 4. Close/reopen the Netflix Store app to load the extension in a fresh document. Sign in yourself if required and start a title. Select Netflix on the phone if several players exist. Bedside Remote never requests Netflix credentials.
 

@@ -197,7 +197,7 @@ begin
     AddBrowser('Zen', InstalledBrowser('zen.exe', 'Zen Browser'));
   end;
   if HasEdgeStore() then
-    AddBrowser('Edge', InstalledBrowser('msedge.exe', 'Microsoft\Edge\Application'));
+    AddBrowser('Microsoft Edge', InstalledBrowser('msedge.exe', 'Microsoft\Edge\Application'));
   if BrowserPage.CheckListBox.Items.Count = 0 then
     BrowserPage.SubCaptionLabel.Caption := 'No supported signed add-on is available for an installed browser.';
   CompanionButton := TNewButton.Create(WizardForm);
@@ -220,27 +220,33 @@ begin
     HasSelection := HasSelection or BrowserPage.Values[Index];
   CompanionButton.Visible := (CurPageID = wpFinished) and HasSelection;
   if CompanionButton.Visible then
-    WizardForm.FinishedLabel.Caption := 'The PC app and bridge are installed. Open the selected add-on pages below and confirm Add in each browser. Finish also opens any selected pages you have not opened. In Firefox, first use the signed link on the setup page.';
+    WizardForm.FinishedLabel.Caption := 'The PC app and bridge are installed. Confirm Add in each selected browser. Finish can open the pages for you, without changing your default browser. In Firefox, first use the signed link on the setup page.';
+end;
+
+#include "browser-handoff.iss"
+
+function NetflixUsesDefaultEdgeProfile(): Boolean;
+begin
+  { The Windows Store Netflix PWA shares Edge's profile-specific extensions.
+    A known app directory is sufficient. Do not read history or preferences. }
+  Result := DirExists(ExpandConstant('{localappdata}\Microsoft\Edge\User Data\Default\Web Applications\Manifest Resources\edhbnieanoeijlkpgkminebadpibapgm'));
 end;
 
 procedure OpenSignedCompanion(Sender: TObject);
 var
   Index, ResultCode: Integer;
-  URL, Argument: String;
+  URL, Name, Executable: String;
 begin
   if WizardSilent then exit;
   for Index := 0 to BrowserPage.CheckListBox.Items.Count - 1 do begin
     if BrowserPage.Values[Index] and not AddOnOpened[Index] then begin
-      Argument := '-new-tab ';
-      if BrowserName[Index] = 'Firefox' then URL := ExpandConstant('{app}\firefox-setup.html')
-      else if BrowserName[Index] = 'Edge' then begin
-        URL := 'https://microsoftedge.microsoft.com/addons/detail/bedside-remote/' + EdgeStoreId;
-        Argument := '';
-      end else URL := CompanionUrl();
-      if not ExecAsOriginalUser(BrowserPath[Index], Argument + '"' + URL + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then begin
-        Log('Could not launch ' + BrowserName[Index] + '. System error: ' + IntToStr(ResultCode));
-        MsgBox('The PC setup is complete, but Setup could not open ' + BrowserName[Index] +
-          '. Open its signed add-on manually: ' + URL, mbInformation, MB_OK);
+      Name := BrowserName[Index];
+      Executable := BrowserPath[Index];
+      URL := BrowserAddOnUrl(Name, EdgeStoreId, ExpandConstant('{app}\firefox-setup.html'), CompanionUrl());
+      if not OpenBrowserAddOn(Name, Executable, URL, NetflixUsesDefaultEdgeProfile(), ResultCode) then begin
+        Log('Could not launch ' + Name + '. System error: ' + IntToStr(ResultCode));
+        MsgBox('The PC setup is complete, but Setup could not open ' + Name +
+          '. Start ' + Name + ' yourself and paste this address in its bar: ' + URL, mbInformation, MB_OK);
       end else
         AddOnOpened[Index] := True;
     end;

@@ -17,6 +17,17 @@ in the disposable browser: live YouTube control in Zen remains unverified.
 The source adapter is the code exercised there; neither this test
 nor the fixture is an installation test for a signed Edge Add-ons release.
 
+The installer routing smoke compiles and runs the same Inno Setup handoff
+functions against local executable recorders. With Zen still the HTTPS default,
+the registered-browser paths received separate requests: the Edge store address
+went only to `msedge.exe`, with `--profile-directory=Default` when testing the
+Netflix Store PWA profile, and the Mozilla-signed XPI address went only to
+`zen.exe`. No browser was started by that smoke test. The additional Windows
+launcher checks prefer Netflix's current official `Netflix.App` Store identity,
+preserve its older identity and reject lookalikes. Local inspection identified
+Netflix 7.0.8.0 as an Edge Stable PWA and located its app resources in the Default
+Edge profile without opening account data.
+
 Anonymous Netflix opened the title information page rather than an episode in
 both browsers. Actual Netflix control from a paired phone still needs an active
 episode in a supported signed-in browser; Zen documents a Windows playback

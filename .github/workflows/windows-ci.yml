@@ -47,6 +47,9 @@ jobs:
           $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', "/DIR=`"$toolDir`"") -Wait -PassThru -WindowStyle Hidden
           if ($process.ExitCode -ne 0) { throw 'Inno Setup provisioning failed.' }
           "ISCC_PATH=$(Join-Path $toolDir 'ISCC.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Verify the installer routes browser add-on URLs explicitly
+        shell: pwsh
+        run: ./windows/installer/browser-handoff-smoke.ps1 -Compiler $env:ISCC_PATH
       - name: Restore, format, analyze, build and test
         shell: pwsh
         run: |
