@@ -237,3 +237,75 @@ test('Netflix ignores a retained spinner or browse preview and waits for context
   assert.deepEqual(adapter.state(false).capabilities, []);
   dom.window.close();
 });
+
+
+test('only the active Short owns the controls; its advertising player is never selected', async () => {
+  const { dom, adapter, video } = await fixture('youtube');
+  const doc = dom.window.document;
+  dom.window.history.pushState({}, '', '/shorts/dQw4w9WgXcQ');
+  const reel = doc.createElement('ytd-reel-video-renderer');
+  reel.setAttribute('is-active', '');
+  Object.defineProperty(reel, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+  doc.body.append(reel);
+  reel.append(video.closest('#movie_player')!);
+  assert.equal(adapter.video(), video);
+  reel.removeAttribute('is-active');
+  assert.equal(adapter.video(), null, 'a visible but inactive preloaded Short must not be controlled');
+  reel.setAttribute('is-active', '');
+  video.parentElement!.classList.add('ad-showing');
+  assert.equal(adapter.video(), null, 'the outer active reel must not leak its advertising video');
+  dom.window.close();
+});
+
+test('YouTube subtitles without an observable toggle state are not advertised', async () => {
+  const { dom, adapter } = await fixture('youtube');
+  dom.window.document.querySelector('.ytp-subtitles-button')!.removeAttribute('aria-pressed');
+  assert.ok(!adapter.state(false).capabilities.includes('subtitles'));
+  dom.window.close();
+});
+
+test('Netflix skip must not acknowledge normal playback as a successful jump', async () => {
+  const { dom, adapter, video } = await fixture('netflix');
+  await adapter.execute('playPause');
+  const start = Date.now();
+  Object.defineProperty(video, 'currentTime', { get: () => 10 + (Date.now() - start) / 1000 });
+  await assert.rejects(adapter.execute('skipIntro'), /did not confirm/);
+  dom.window.close();
+});
+
+test('Netflix audio menu can be portaled and identified by the public button label', async () => {
+  const { dom, adapter } = await fixture('netflix');
+  const doc = dom.window.document;
+  const btn = doc.querySelector<HTMLElement>('[data-uia="control-audio-subtitle"]')!;
+  btn.id = 'language-toggle'; btn.removeAttribute('aria-expanded');
+  const menu = doc.createElement('div');
+  menu.setAttribute('role', 'dialog'); menu.setAttribute('aria-labelledby', 'lang-heading language-toggle'); menu.hidden = true;
+  Object.defineProperty(menu, 'getClientRects', { value: () => [{ width: 200, height: 100 }] });
+  doc.body.append(menu);
+  btn.addEventListener('click', () => { menu.hidden = !menu.hidden; });
+  await adapter.execute('audio'); assert.equal(menu.hidden, false);
+  await adapter.execute('subtitles'); assert.equal(menu.hidden, true);
+  dom.window.close();
+});
+
+test('Netflix seek that the player ignores is an error, not success', async () => {
+  const { dom, adapter, video } = await fixture('netflix');
+  Object.defineProperty(video, 'currentTime', { get: () => 10, set: () => {} });
+  await assert.rejects(adapter.execute('seek', 66), /did not confirm/);
+  dom.window.close();
+});
+
+
+test('opening a queued YouTube video never pauses autoplay or plays a newer navigation', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  assert.ok(adapter instanceof YoutubeAdapter);
+  await adapter.ensurePlaying('dQw4w9WgXcQ');
+  assert.equal(video.paused, false);
+  await adapter.ensurePlaying('dQw4w9WgXcQ');
+  assert.equal(video.paused, false, 'a successful autoplay between the snapshot and command is left playing');
+  video.pause();
+  dom.window.history.pushState({}, '', '/watch?v=aaaaaaaaaaa');
+  await assert.rejects(adapter.ensurePlaying('dQw4w9WgXcQ'), /not available/);
+  assert.equal(video.paused, true);
+  dom.window.close();
+});

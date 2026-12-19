@@ -80,8 +80,13 @@ if (adapter) {
       busy = true;
       try {
         const command = parseNativeCommand(message.command);
-        if (command.command === 'openYoutube' || command.command === 'selectTab') throw new Error('Tab operations must be handled by the background.');
-        if (isNavigation(command.command)) navigate(document, command.command);
+        if (command.command === 'selectTab') throw new Error('Tab selection must be handled by the background.');
+        if (command.command === 'openYoutube') {
+          const id = new URL(command.url!).searchParams.get('v');
+          if (!(adapter instanceof YoutubeAdapter)) throw new Error('The selected tab is not YouTube.');
+          await adapter.ensurePlaying(id!);
+        }
+        else if (isNavigation(command.command)) navigate(document, command.command);
         else await adapter!.execute(command.command, command.position);
         error = undefined;
         return { ok: true };

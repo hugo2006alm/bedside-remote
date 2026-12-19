@@ -35,6 +35,11 @@ test('background tracks multiple tabs, explicit selection, reload and native com
     },
     tabs: {
       get: async (id: number) => live.get(id), query: async () => [],
+      update: async (id: number, patch: { url: string }) => {
+        live.get(id)!.url = patch.url;
+        await report(id, 'new-youtube-document', { ...state('youtube'), paused: true });
+        return live.get(id);
+      },
       onActivated: activated, onUpdated: updated, onRemoved: removed,
       sendMessage: async (tabId: number, message: { type: string }) => {
         if (message.type === 'player.identity') return { instance: identities.get(tabId), url: live.get(tabId)?.url };
@@ -138,5 +143,11 @@ test('background tracks multiple tabs, explicit selection, reload and native com
     nativeMessage.emit({ version: 1, type: 'browser.command', id: 'legacy-confirm', command: 'selectTab', tabId: 132 });
     await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal((await status()).connected, true, 'a valid legacy command confirms an older host without a ready notice');
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'open', command: 'openYoutube', tabId: 132, url });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(JSON.parse(JSON.stringify(playerCommands.at(-1))), { tabId: 132, message: {
+      type: 'player.command', command: { version: 1, type: 'browser.command', id: 'open', command: 'openYoutube', tabId: 132, url }
+    } }, 'autoplay uses the idempotent URL-bound command rather than a stale snapshot and play/pause toggle');
+    assert.equal(nativeOut.at(-1)!.ok, true);
   } finally { for (const timer of timers) clearTimeout(timer); }
 });

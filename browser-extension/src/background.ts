@@ -67,8 +67,9 @@ async function execute(command: NativeCommand): Promise<Result> {
     while (Date.now() < deadline) {
       const state = tabs.get(targetId)?.state;
       if (state?.videoId === videoId && state.capabilities.includes('playPause')) {
-        if (state.paused) return sendPlayer(targetId, { ...command, command: 'playPause', url: undefined });
-        return { ok: true };
+        // A tab may have started autoplay since its snapshot. Never turn an
+        // open/play request into a toggle, and re-check the URL in the top frame.
+        return sendPlayer(targetId, command);
       }
       await new Promise(resolve => setTimeout(resolve, 200));
     }
