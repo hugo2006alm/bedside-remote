@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      publish: ${{ steps.version.outputs.publish }}
+      publish: ${{ steps.release_gate.outputs.publish }}
       previous: ${{ steps.version.outputs.previous }}
       browser_companion: ${{ steps.companion.outputs.available }}
     steps:
@@ -42,6 +42,19 @@ jobs:
           FORCE_RELEASE: ${{ inputs.publish || 'false' }}
           RELEASE_VERSION: ${{ inputs.release_version || '' }}
         run: node scripts/version.mjs
+      - id: release_gate
+        env:
+          REQUESTED: ${{ steps.version.outputs.publish }}
+        run: |
+          ready="$(node scripts/edge-store-report.mjs | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).signed')"
+          if [[ "$REQUESTED" == "true" && "$ready" == "true" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            if [[ "$REQUESTED" == "true" ]]; then
+              echo "::notice::Release held pending Microsoft Edge Add-ons certification. CI and submission artifacts remain available."
+            fi
+          fi
       - id: companion
         env:
           MOZILLA_API_KEY: ${{ secrets.MOZILLA_API_KEY }}

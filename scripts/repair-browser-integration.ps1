@@ -16,6 +16,15 @@ if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
     throw 'The installed BedsideRemote.exe was not found. Install the Windows agent first, or specify -InstallDirectory.'
 }
 
+$storeId = $null
+if ($Browser -eq 'Edge') {
+    $idPath = Join-Path $installPath 'edge-store-id.txt'
+    if (Test-Path -LiteralPath $idPath -PathType Leaf) {
+        $ids = @(Get-Content -LiteralPath $idPath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+        if ($ids.Count -eq 1 -and $ids[0] -cmatch '^[a-p]{32}$') { $storeId = $ids[0] }
+    }
+    if (-not $storeId) { throw 'This build does not have a verified Microsoft Edge Add-ons listing. Native Messaging was not changed.' }
+}
 $hostName = 'com.bedside.remote'
 $registryPath = $(if ($Browser -eq 'Edge') { 'Software\Microsoft\Edge\NativeMessagingHosts\' } else { 'Software\Mozilla\NativeMessagingHosts\' }) + $hostName
 $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
@@ -31,7 +40,7 @@ try {
             path = $executablePath
             type = 'stdio'
         }
-        if ($Browser -eq 'Edge') { $manifest.allowed_origins = @('chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/') }
+        if ($Browser -eq 'Edge') { $manifest.allowed_origins = @("chrome-extension://$storeId/") }
         else { $manifest.allowed_extensions = @('bedside-remote@hugo2006alm') }
         [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Compress),
             [System.Text.UTF8Encoding]::new($false))

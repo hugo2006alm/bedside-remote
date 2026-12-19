@@ -1,0 +1,1 @@
+# Approved Edge Add-ons extension ID; keep empty until published and verified.

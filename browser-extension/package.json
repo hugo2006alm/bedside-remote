@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:edge": "node scripts/build.mjs --edge",
+    "package:edge-store": "node scripts/build.mjs --edge-store",
     "check": "tsc --noEmit && node scripts/lint.mjs",
     "test": "tsx --test tests/*.test.ts",
     "lint:extension": "web-ext lint --source-dir dist --warnings-as-errors",

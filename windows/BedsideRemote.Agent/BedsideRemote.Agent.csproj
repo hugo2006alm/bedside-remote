@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/AppIcon.ico" />
+    <EmbeddedResource Include="../../browser-extension/config/edge-store-id.txt" LogicalName="BedsideRemote.EdgeStoreId" />
+    <None Include="../../browser-extension/config/edge-store-id.txt" Link="edge-store-id.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Resource Include="../../android/app/src/main/res/font/dm_sans.ttf" Link="Fonts/dm_sans.ttf" />
     <Resource Include="../../android/app/src/main/res/font/manrope.ttf" Link="Fonts/manrope.ttf" />
     <None Include="../../android/app/src/main/assets/licenses/*-OFL.txt" Link="licenses/fonts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

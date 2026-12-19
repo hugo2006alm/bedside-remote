@@ -61,7 +61,7 @@ The [Code signing policy](code-signing.md) contains the prepared application, XM
 
 ## Artifacts and incomplete releases
 
-The Edge companion is currently a separate unpacked development ZIP with `edge-signing.json` reporting unsigned. It is distinct from the Mozilla-signed XPI. Stable validation now includes Edge as a separate distribution gate: completing Windows signing alone cannot promote a developer-mode Edge package to stable. Normal Edge Add-ons distribution remains pending.
+The Edge companion is distributed through Microsoft Edge Add-ons, not directly in release assets. CI creates a separate Partner Center submission artifact; it does not upload it to Microsoft. Automatic publication is held whenever the approved store identity and extension fingerprint do not match the current companion, including prereleases. This keeps the prior release available rather than publishing an installer with no production Edge replacement. See the [submission checklist](edge-addons.md).
 
 With configured signatures, releases contain `bedside-remote-android-vX.Y.Z.apk`, `bedside-remote-windows-x64-vX.Y.Z-setup.exe` and `bedside-remote-extension-vX.Y.Z.xpi`, plus extension source, signing reports, a compatibility/validation manifest and SHA-256 checksums.
 

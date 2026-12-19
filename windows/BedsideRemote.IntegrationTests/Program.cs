@@ -30,6 +30,19 @@ if (args is ["--wait-browser-handshake", var path] && Environment.GetEnvironment
 
 var checks = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); checks++; }
+if (args is ["--verify-edge-origin", var expectedId])
+{
+    var origin = expectedId == "unpublished" ? null : $"chrome-extension://{expectedId}/";
+    Check(NativeBridge.EdgeOrigin == origin, "Agent embeds the exact expected Edge Add-ons origin.");
+    Check(!NativeBridge.IsAuthorizedInvocation(["chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/"]), "Previous Edge developer origin is never accepted.");
+    if (origin is not null)
+    {
+        Check(NativeBridge.IsAuthorizedInvocation([origin, "--parent-window=0"]), "Installed store origin accepts the native browser launch.");
+        Check(!NativeBridge.IsAuthorizedInvocation([origin, "--parent-window=nope"]), "Store origin rejects malformed launch arguments.");
+    }
+    Console.WriteLine($"PASS: {checks} Edge Add-ons native identity checks.");
+    return;
+}
 var sha = $"sha256:{new string('a', 64)}";
 using (var updates = JsonDocument.Parse(JsonSerializer.Serialize(new object[]
 {
@@ -96,8 +109,8 @@ using (var leaseOwner = new CancellationTokenSource())
     await released.Task.WaitAsync(TimeSpan.FromSeconds(3));
     Check(!expiringDrag.Active, "Missing drag heartbeats expire and release the button.");
 }
-Check(NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin, "--parent-window=0" }) && NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin }), "Edge native startup accepts only its fixed origin and optional numeric parent handle.");
-Check(!NativeBridge.IsAuthorizedInvocation(new[] { "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", "--parent-window=0" }) && !NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin, "--parent-window=bad" }) && !NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin, "--parent-window=0", "extra" }), "Edge native startup rejects foreign origins, invalid parent handles and extra arguments.");
+Check(NativeBridge.EdgeOrigin is not { } edgeOrigin || (NativeBridge.IsAuthorizedInvocation(new[] { edgeOrigin, "--parent-window=0" }) && NativeBridge.IsAuthorizedInvocation(new[] { edgeOrigin })), "Edge native startup accepts only its fixed origin and optional numeric parent handle.");
+Check(!NativeBridge.IsAuthorizedInvocation(new[] { "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", "--parent-window=0" }) && !NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin ?? "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/", "--parent-window=bad" }) && !NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin ?? "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/", "--parent-window=0", "extra" }), "Edge native startup rejects foreign origins, invalid parent handles and extra arguments.");
 Check(DiscoveryAddresses.Encode(new[] { "100.65.203.96", "192.168.1.28", "127.0.0.1", "8.8.8.8", "192.168.1.28", "fd12::1" }.Select(IPAddress.Parse)) == "192.168.1.28", "Discovery TXT hints contain distinct private IPv4 addresses only, excluding VPN CGNAT, public and loopback addresses.");
 var discoveryHints = DiscoveryAddresses.Encode(Enumerable.Range(1, 100).Select(index => IPAddress.Parse($"192.168.100.{index}")));
 Check(Encoding.UTF8.GetByteCount("addresses=" + discoveryHints) <= 255 && discoveryHints.Split(',').Length <= 16 && discoveryHints.Split(',').All(address => IPAddress.TryParse(address, out _)), "Discovery TXT hints are bounded without truncating an address.");
@@ -425,10 +438,10 @@ try
     {
         if (isolatedNative) throw new ArgumentException("--native-exe requires the default pipe; stop the installed agent first or omit --native-exe.");
         var executable = Path.GetFullPath(nativeExeArgument["--native-exe=".Length..]);
-        foreach (var edge in new[] { false, true })
+        foreach (var edge in NativeBridge.EdgeOrigin is null ? new[] { false } : new[] { false, true })
         {
             var start = new System.Diagnostics.ProcessStartInfo(executable) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
-            start.ArgumentList.Add(edge ? NativeBridge.EdgeOrigin : Path.Combine(root, "native-host.json")); start.ArgumentList.Add(edge ? "--parent-window=0" : NativeBridge.ExtensionId);
+            start.ArgumentList.Add(edge ? NativeBridge.EdgeOrigin! : Path.Combine(root, "native-host.json")); start.ArgumentList.Add(edge ? "--parent-window=0" : NativeBridge.ExtensionId);
             using var host = System.Diagnostics.Process.Start(start)!;
             try
             {
