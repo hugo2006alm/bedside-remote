@@ -1,5 +1,30 @@
 # Validation
 
+## Windows browser controls and Edge Add-ons — December 2026
+
+On Windows, seven focused adapter and background regressions failed against
+`v0.6.0-alpha.1` and passed on this branch. They include queued YouTube autoplay
+turning into a pause, targeting a retained Short, advertising a caption control
+that cannot confirm its state, accepting a Netflix skip when the video merely
+played on, an ignored seek and an audio/language menu outside the player.
+
+The [real-browser harness](../browser-extension/tests/browser-acceptance/README.md)
+uses disposable profiles and real HTML video. Both YouTube and Netflix **fixtures**
+passed in Microsoft Edge 159.0.4402.55 and Zen 1.19.3b. On the public YouTube
+watch page in Edge, the adapter also paused, resumed, sought and toggled captions
+on and off. On Zen, the public watch and embed probes could not start playback
+in the disposable browser: live YouTube control in Zen remains unverified.
+The source adapter is the code exercised there; neither this test
+nor the fixture is an installation test for a signed Edge Add-ons release.
+
+Anonymous Netflix opened the title information page rather than an episode in
+both browsers. Actual Netflix control from a paired phone still needs an active
+episode in a supported signed-in browser; Zen documents a Windows playback
+limitation in its [FAQ](https://docs.zen-browser.app/faq#why-cant-zen-browser-play-drm-protected-content).
+No customer browser profile or credentials were used for this matrix. See the
+[certification and installation checklist](edge-addons.md) for what must pass
+before distributing the Windows update.
+
 ## Windows startup preferences — 2026-10-29
 
 Local .NET 10.0.402 Release build and formatting checks pass, with 99 core
