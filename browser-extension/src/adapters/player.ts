@@ -88,11 +88,15 @@ export abstract class DomAdapter implements Adapter {
       }
       if (!seekable) throw new Error('Seek position is outside the available media range.');
       video.currentTime = position;
+      if (!await confirmed(() => this.video() === video && !video.seeking && !video.error && Math.abs(video.currentTime - position) < 1, 2000))
+        throw new Error('The player did not confirm the requested seek.');
       return;
     }
     const button = this.button(command);
     if (!button) throw new Error('This player action is currently unavailable.');
     const beforePosition = video?.currentTime ?? 0;
+    const started = Date.now();
+    const rate = video && !video.paused ? Math.max(0, video.playbackRate || 1) : 0;
     const beforePath = this.doc.location.pathname;
     const beforeVideo = video?.currentSrc;
     const expanded = button.getAttribute('aria-expanded');
@@ -100,7 +104,10 @@ export abstract class DomAdapter implements Adapter {
     if (await confirmed(() => {
       const current = this.video();
       if (command === 'skipIntro' || command === 'skipRecap') {
-        return !!video && Math.abs(video.currentTime - beforePosition) > 1;
+        // A no-op click during playback advances currentTime naturally. Require
+        // a forward discontinuity beyond that progress on the same watch player.
+        return !!video && current === video && this.doc.location.pathname === beforePath &&
+          video.currentTime - beforePosition > (Date.now() - started) / 1000 * rate + 1;
       }
       if (command === 'nextEpisode') {
         return this.doc.location.pathname !== beforePath ||

@@ -87,9 +87,15 @@ try {
         }
         if ((Get-Item -LiteralPath $hostKey).GetValue('') -ne $manifestPath) { throw 'Current-user native host registration is incorrect.' }
         $edgeManifestPath = Join-Path $smokePath 'native-host-edge.json'
-        $edgeManifest = Get-Content -LiteralPath $edgeManifestPath -Raw -Encoding utf8 | ConvertFrom-Json
-        if ($edgeManifest.path -ne (Join-Path $smokePath 'BedsideRemote.exe') -or $edgeManifest.allowed_origins.Count -ne 1 -or $edgeManifest.allowed_origins[0] -ne 'chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/') { throw 'Edge native manifest or origin allowlist is incorrect.' }
-        if ((Get-Item -LiteralPath $edgeHostKey).GetValue('') -ne $edgeManifestPath) { throw 'Edge native host registration is incorrect.' }
+        $storeIds = @(Get-Content -LiteralPath (Join-Path $smokePath 'edge-store-id.txt') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+        if ($storeIds.Count -gt 0) {
+            if ($storeIds.Count -ne 1 -or $storeIds[0] -cnotmatch '^[a-p]{32}$') { throw 'Invalid Edge Add-ons ID.' }
+            $edgeManifest = Get-Content -LiteralPath $edgeManifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+            if ($edgeManifest.path -ne (Join-Path $smokePath 'BedsideRemote.exe') -or $edgeManifest.allowed_origins.Count -ne 1 -or $edgeManifest.allowed_origins[0] -cne "chrome-extension://$($storeIds[0])/") { throw 'Edge native manifest or store origin allowlist is incorrect.' }
+            if ((Get-Item -LiteralPath $edgeHostKey).GetValue('') -ne $edgeManifestPath) { throw 'Edge native host registration is incorrect.' }
+        } elseif ((Test-Path -LiteralPath $edgeManifestPath) -or (Test-Path -LiteralPath $edgeHostKey)) {
+            throw 'An unpublished Edge add-on must not leave a developer bridge installed.'
+        }
         if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Installation or upgrade removed app data.' }
         foreach ($item in $fixtures.GetEnumerator()) {
             if ((Get-Content -LiteralPath $item.Key -Raw).Trim() -cne $item.Value) { throw 'Install or upgrade altered opaque pairing data.' }
@@ -105,7 +111,7 @@ try {
     foreach ($item in $fixtures.GetEnumerator()) {
         if ((Get-Content -LiteralPath $item.Key -Raw).Trim() -cne $item.Value) { throw 'Uninstall altered opaque pairing data.' }
     }
-    Write-Output 'PASS: per-user setup, opt-in tray startup, both native bridge registrations, upgrade/repair, uninstall and data preservation.'
+    Write-Output 'PASS: per-user setup, opt-in tray startup, signed-distribution native bridge registration, upgrade/repair, uninstall and data preservation.'
 }
 finally {
     if (-not $uninstalled -and (Test-Path -LiteralPath $uninstaller)) { Invoke-Silent $uninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') }

@@ -6,13 +6,13 @@ The installed Netflix package `4DF9E0F8.Netflix` version 7.0.8.0 declares `Micro
 
 ## Setup
 
-1. Install the matching Windows agent update, which registers separate Mozilla and Edge Native Messaging manifests.
-2. Extract `bedside-remote-edge-…-development.zip` to a persistent directory. In the Edge profile hosting Netflix (the inspected package declares `Default`), open `edge://extensions`, enable Developer mode and choose **Load unpacked** from the directory containing `manifest.json`. Do not load the Zen XPI in Edge.
-3. Verify extension ID `lggdbmfkngfahhnmmibhmefgfgkgngkf`. Its committed public key fixes the ID; it is not a private signing credential. Edge 148+ is required. Permissions remain limited to the existing official player hosts, Native Messaging and reconnect alarms.
-4. The toolbar popup should say **Windows agent connected**. If registration is missing, run `./scripts/repair-browser-integration.ps1 -Browser Edge` in your normal PowerShell after installing the updated agent.
-5. Close/reopen the Netflix Store app to load the extension in a fresh document. Sign in yourself if required and start a title. Select Netflix on Android if several players exist. Bedside Remote never requests Netflix credentials.
+1. Start Bedside Remote Setup and select **Microsoft Edge** for the Windows Netflix app and **Zen** if you use it for YouTube. If Edge is not offered because approval is pending, there is no supported Edge add-on for that build. The PC remote still works independently.
+2. Finish Setup. It opens the certified listing in **Microsoft Edge itself**, not the Windows default browser. If Setup finds the Netflix Store PWA under Edge's Default profile, it opens the listing there. Choose **Get** and **Add extension** in the profile that hosts Netflix (Edge 148+). No Developer mode or extension ZIP is needed. A link clicked outside Setup can open your default browser; if needed, paste the address into Edge itself.
+3. The toolbar popup should say **Windows agent connected**. If registration is missing, run the browser integration repair script with **-Browser Edge** in your normal PowerShell after installing the store-enabled agent.
+4. Close/reopen the Netflix Store app to load the extension in a fresh document. Sign in yourself if required and start a title. Select Netflix on the phone if several players exist. Bedside Remote never requests Netflix credentials.
 
-The Edge MV3 service worker shares the public-DOM/HTML-media adapter and uses callback responses for asynchronous messages. The host accepts only the fixed Edge origin and an optional numeric parent handle. Unpacked installation is developer loading, not signed Edge Add-ons distribution.
+
+The Edge MV3 service worker shares the public-DOM/HTML-media adapter and uses callback responses for asynchronous messages. The host accepts only the fixed Edge origin and an optional numeric parent handle. See the [maintainer submission checklist](edge-addons.md) for availability and release gates.
 
 ## Confirmed connection repair
 

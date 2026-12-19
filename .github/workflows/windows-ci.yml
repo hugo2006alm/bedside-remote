@@ -47,6 +47,9 @@ jobs:
           $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', "/DIR=`"$toolDir`"") -Wait -PassThru -WindowStyle Hidden
           if ($process.ExitCode -ne 0) { throw 'Inno Setup provisioning failed.' }
           "ISCC_PATH=$(Join-Path $toolDir 'ISCC.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Verify the installer routes browser add-on URLs explicitly
+        shell: pwsh
+        run: ./windows/installer/browser-handoff-smoke.ps1 -Compiler $env:ISCC_PATH
       - name: Restore, format, analyze, build and test
         shell: pwsh
         run: |
@@ -178,6 +181,22 @@ jobs:
           if ((Get-Item -LiteralPath $zenBinary).VersionInfo.ProductVersion -ne '1.27b') { throw 'Unexpected Zen version.' }
           $bedside = Join-Path $env:GITHUB_WORKSPACE "artifacts/bedside-remote-windows-x64-v$env:APP_VERSION-setup.exe"
           & ./windows/installer/browser-integration-smoke.ps1 -Browser Zen -Installer $bedside -EvidenceDirectory "$env:RUNNER_TEMP/bedside-browser-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: browser-extension/package-lock.json
+      - name: Exercise YouTube and Netflix adapter controls in Edge and Zen
+        shell: pwsh
+        working-directory: browser-extension
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:BEDSIDE_EDGE_DRIVER = Join-Path $env:EDGEWEBDRIVER 'msedgedriver.exe'
+          $env:BEDSIDE_GECKO_DRIVER = Join-Path $env:GECKOWEBDRIVER 'geckodriver.exe'
+          $env:BEDSIDE_ZEN_BIN = Join-Path $env:ProgramFiles 'Zen Browser/zen.exe'
+          node tests/browser-acceptance/run.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload browser consent evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

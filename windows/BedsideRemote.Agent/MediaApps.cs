@@ -5,8 +5,16 @@ using Microsoft.Win32;
 namespace BedsideRemote.Agent;
 
 public sealed record MediaApp(string AppId, string Name, string Kind);
-public sealed class MediaApps(Action<ProcessStartInfo>? start = null)
+public sealed class MediaApps
 {
+    private readonly Action<ProcessStartInfo>? start;
+    private readonly Func<IEnumerable<string>> readStoreIds;
+    public MediaApps(Action<ProcessStartInfo>? start = null) : this(start, ReadStoreIds) { }
+    internal MediaApps(Action<ProcessStartInfo>? start, Func<IEnumerable<string>> readStoreIds)
+    {
+        this.start = start;
+        this.readStoreIds = readStoreIds;
+    }
     private readonly object sync = new();
     private readonly Dictionary<string, (MediaApp App, string Target)> available = [];
     private DateTime refreshed;
@@ -49,23 +57,37 @@ public sealed class MediaApps(Action<ProcessStartInfo>? start = null)
     }
     private void ReadStoreApps()
     {
+        var ids = readStoreIds().ToHashSet(StringComparer.Ordinal);
+        // The Store's PWA package declares Netflix.App; older builds declared Netflix.
+        foreach (var id in new[] { "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App", "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix" })
+        {
+            if (!ids.Contains(id)) continue;
+            Add("netflix", "Netflix", "shell:AppsFolder\\" + id);
+            break;
+        }
+        const string spotify = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+        if (ids.Contains(spotify)) Add("spotify", "Spotify", "shell:AppsFolder\\" + spotify);
+    }
+
+    private static IEnumerable<string> ReadStoreIds()
+    {
+        var ids = new List<string>();
         object? shell = null;
         try
         {
             var type = Type.GetTypeFromProgID("Shell.Application");
-            if (type == null) return;
+            if (type == null) return ids;
             shell = Activator.CreateInstance(type);
             dynamic folder = ((dynamic)shell!).NameSpace("shell:AppsFolder");
-            if (folder == null) return;
+            if (folder == null) return ids;
             foreach (dynamic item in folder.Items())
             {
-                string id = item.Path;
-                if (id == "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix") Add("netflix", "Netflix", "shell:AppsFolder\\" + id);
-                if (id == "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify") Add("spotify", "Spotify", "shell:AppsFolder\\" + id);
+                if (item.Path is string id) ids.Add(id);
             }
         }
         catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or InvalidOperationException) { }
         finally { if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell); }
+        return ids;
     }
     public void Launch(string id)
     {

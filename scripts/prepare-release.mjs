@@ -14,12 +14,13 @@ export function validateRelease(directory, version, physicallyValidated, include
     if (report.component !== component || typeof report.signed !== 'boolean') throw new Error(`Invalid signing report: ${component}`);
     signing[component] = report;
   }
+  if (signing.edge.signed && !/^https:\/\/microsoftedge\.microsoft\.com\/addons\/detail\/bedside-remote\/[a-p]{32}$/.test(signing.edge.storeUrl ?? ''))
+    throw new Error('Invalid Edge Add-ons listing URL in signing report');
   const expected = [
     `bedside-remote-android-v${version}${signing.android.signed ? '' : '-development'}.apk`,
     `bedside-remote-windows-x64-v${version}-setup.exe`,
     `bedside-remote-extension-v${version}${signing.extension.signed ? '.xpi' : '-development.zip'}`,
     `bedside-remote-extension-source-v${version}.zip`,
-    `bedside-remote-edge-v${version}${signing.edge.signed ? '.crx' : '-development.zip'}`,
   ];
   const iosArtifact = `bedside-remote-ios-v${version}-arm64-sideload.ipa`;
   if (includeIOS) {
@@ -50,6 +51,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const range = process.env.PREVIOUS_TAG ? `${process.env.PREVIOUS_TAG}..HEAD` : 'HEAD';
   const history = execFileSync('git', ['log', range, '--format=- %s (%h)'], { encoding: 'utf8' }).trim();
   const limits = Object.values(manifest.signing).filter(report => !report.signed).map(report => `- ${report.component}: ${report.reason || 'Distribution signing is not configured.'}`);
+  if (manifest.signing.edge.signed) limits.push('- Netflix for Windows: choose **Microsoft Edge** in Bedside Remote Setup. Setup opens the signed store page in Edge without changing your default browser. The [listing](' + manifest.signing.edge.storeUrl + ') is also available for manual installation in Edge.');
   if (manifest.iosSideload) limits.push('- iOS: unsigned arm64 IPA for SideStore re-signing. See the [iPhone installation guide](https://github.com/hugo2006alm/bedside-remote/blob/' + manifest.commit + '/ios/README.md).');
   if (!manifest.physicallyValidated) limits.push('- Physical Android/Windows and real browser streaming validation is pending. Automated checks do not establish DRM or autoplay compatibility.');
   const notes = `# Bedside Remote v${version}\n\n${manifest.complete ? 'Complete distribution.' : '**Incomplete development prerelease.**'} Protocol v1 across all components.\n\n${history}\n\n## Installation\n\nSee [README](https://github.com/hugo2006alm/bedside-remote/blob/${manifest.commit}/README.md) for setup and pairing. Updates preserve Windows per-user configuration; keep the same Android distribution key to preserve app data.\n\n## Validation and signing\n\n${limits.length ? limits.join('\n') : 'Distribution signatures and recorded physical validation are complete.'}\n\nDevelopment APKs use a debug key. The development extension ZIP is for temporary loading, not normal signed installation. Unsigned Windows installers may trigger Windows reputation warnings. Verify downloads with SHA256SUMS.txt.\n`;

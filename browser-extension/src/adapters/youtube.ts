@@ -20,7 +20,14 @@ export class YoutubeAdapter extends DomAdapter {
     const candidates = Array.from(this.doc.querySelectorAll(this.selectors.player)).filter(node =>
       visible(node as HTMLElement) && !node.closest('ytd-miniplayer[active], #inline-player') &&
       !node.matches('.ad-showing, .ad-interrupting'));
-    return readyVideo([...new Set(candidates.flatMap(node => Array.from(node.querySelectorAll('video'))))]);
+    const videos = [...new Set(candidates.flatMap(node => Array.from(node.querySelectorAll('video'))))];
+    return readyVideo(videos.filter(video => !video.closest('.ad-showing, .ad-interrupting') &&
+      !video.closest('ytd-reel-video-renderer:not([is-active])')));
+  }
+  protected override button(command: Parameters<DomAdapter['execute']>[0]): HTMLElement | null {
+    const button = super.button(command);
+    if (command === 'subtitles' && !['true', 'false'].includes(button?.getAttribute('aria-pressed') ?? '')) return null;
+    return button;
   }
   metadata() {
     let videoId: string | undefined;
@@ -31,6 +38,16 @@ export class YoutubeAdapter extends DomAdapter {
     const channel = (channelNode?.querySelector('a')?.textContent ?? channelNode?.textContent)?.replace(/\s+/g, ' ').trim().slice(0, 512);
     // Canonical public thumbnail; never forward arbitrary image URLs or page tokens.
     return { title, ...(videoId ? { videoId, thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` } : {}), ...(channel ? { channel } : {}) };
+  }
+  async ensurePlaying(expectedId: string): Promise<void> {
+    const video = this.video();
+    const matches = () => this.video() === video && this.metadata().videoId === expectedId;
+    if (!video || !matches() || video.readyState === 0 || video.error) throw new Error('The requested YouTube player is not available.');
+    if (video.paused) {
+      try { await video.play(); }
+      catch { throw new Error('Playback was blocked. Allow autoplay or press Play in the browser first.'); }
+    }
+    if (!matches() || video.paused || video.error) throw new Error('The requested YouTube video did not start playback.');
   }
   override async execute(command: Parameters<DomAdapter['execute']>[0], position?: number) {
     if (command === 'subtitles') {

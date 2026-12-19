@@ -39,9 +39,18 @@ export class NetflixAdapter extends DomAdapter {
     return { title: (episodeTitle || titleText(this.doc.querySelector(this.selectors.title)) || this.doc.title.replace(/\s*[-|]\s*Netflix$/, '').replace(/\s+/g, ' ').trim()).slice(0, 512) };
   }
   private audioMenu(button: HTMLElement): HTMLElement | undefined {
-    const controlled = button.getAttribute('aria-controls');
-    const explicit = controlled ? this.doc.getElementById(controlled) : null;
-    if (explicit && visible(explicit)) return explicit;
+    // ARIA references are ID lists. The overlay may be portaled outside the
+    // player, or label itself with the toggle rather than setting aria-controls.
+    for (const id of [button.getAttribute('aria-controls'), button.getAttribute('aria-owns')].filter(Boolean).join(' ').split(/\s+/)) {
+      if (!id) continue;
+      const explicit = this.doc.getElementById(id);
+      if (visible(explicit)) return explicit;
+    }
+    if (button.id) {
+      const owned = Array.from(this.doc.querySelectorAll<HTMLElement>('[role="menu"][aria-labelledby], [role="listbox"][aria-labelledby], [role="dialog"][aria-labelledby]'))
+        .find(node => node.getAttribute('aria-labelledby')!.split(/\s+/).includes(button.id) && visible(node));
+      if (owned) return owned;
+    }
     return Array.from(this.doc.querySelectorAll<HTMLElement>('[data-uia="selector-audio-subtitle"], .track-list-container, [data-uia="audio-subtitle-controller"] [role="menu"], .audio-subtitle-controller [role="menu"]')).find(visible);
   }
   private async waitForMenu(button: HTMLElement, wasOpen: boolean, hadMenu: boolean, expanded: string | null, timeout: number): Promise<boolean> {
