@@ -96,8 +96,12 @@ using (var leaseOwner = new CancellationTokenSource())
     await released.Task.WaitAsync(TimeSpan.FromSeconds(3));
     Check(!expiringDrag.Active, "Missing drag heartbeats expire and release the button.");
 }
-Check(NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin, "--parent-window=0" }) && NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin }), "Edge native startup accepts only its fixed origin and optional numeric parent handle.");
-Check(!NativeBridge.IsAuthorizedInvocation(new[] { "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", "--parent-window=0" }) && !NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin, "--parent-window=bad" }) && !NativeBridge.IsAuthorizedInvocation(new[] { NativeBridge.EdgeOrigin, "--parent-window=0", "extra" }), "Edge native startup rejects foreign origins, invalid parent handles and extra arguments.");
+foreach (var origin in new[] { NativeBridge.EdgeOrigin, NativeBridge.EdgeDevelopmentOrigin })
+{
+    Check(NativeBridge.IsAuthorizedInvocation(new[] { origin, "--parent-window=0" }) && NativeBridge.IsAuthorizedInvocation(new[] { origin }), "Edge native startup accepts the exact Store or legacy development origin and optional numeric parent handle.");
+    Check(!NativeBridge.IsAuthorizedInvocation(new[] { origin, "--parent-window=bad" }) && !NativeBridge.IsAuthorizedInvocation(new[] { origin, "--parent-window=0", "extra" }) && !NativeBridge.IsAuthorizedInvocation(new[] { origin + "spoof" }), "Edge native startup rejects invalid parents, extra arguments and spoofed origins.");
+}
+Check(!NativeBridge.IsAuthorizedInvocation(new[] { "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", "--parent-window=0" }), "Edge native startup rejects foreign origins.");
 Check(DiscoveryAddresses.Encode(new[] { "100.65.203.96", "192.168.1.28", "127.0.0.1", "8.8.8.8", "192.168.1.28", "fd12::1" }.Select(IPAddress.Parse)) == "192.168.1.28", "Discovery TXT hints contain distinct private IPv4 addresses only, excluding VPN CGNAT, public and loopback addresses.");
 var discoveryHints = DiscoveryAddresses.Encode(Enumerable.Range(1, 100).Select(index => IPAddress.Parse($"192.168.100.{index}")));
 Check(Encoding.UTF8.GetByteCount("addresses=" + discoveryHints) <= 255 && discoveryHints.Split(',').Length <= 16 && discoveryHints.Split(',').All(address => IPAddress.TryParse(address, out _)), "Discovery TXT hints are bounded without truncating an address.");

@@ -52,6 +52,7 @@ Type: files; Name: "{app}\firefox-setup.html"
 [Code]
 const
   CompanionTag = '{#BrowserCompanionTag}';
+  EdgeStoreUrl = 'https://microsoftedge.microsoft.com/addons/detail/njonmppkkahpicnhbalebjbfngjfbcli';
   LegacyRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   BrowserAppPaths = 'Software\Microsoft\Windows\CurrentVersion\App Paths\';
   SoftwareUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6036D5F6-3B81-41FC-9943-C6E98D1855D8}_is1';
@@ -156,63 +157,69 @@ procedure InitializeWizard();
 var
   Help: String;
 begin
-  if CompanionTag = '' then exit;
-  Help := 'The PC controls are included. Add the signed companion only in the browser you use for videos. '
-    + 'That browser will ask you to approve it. Edge has no signed store version and is not modified.';
+  Help := 'The PC controls are included. Select every installed browser you use for videos. '
+    + 'Use Zen or Firefox for YouTube, and Edge for the Netflix Windows app. Each browser will request your approval.';
   BrowserPage := CreateInputOptionPage(wpSelectTasks, 'Browser video controls (optional)',
-    'One installer. Only the browser you choose.', Help, True, False);
-  BrowserPage.Add('Skip browser controls');
-  AddBrowser('Firefox', InstalledBrowser('firefox.exe', 'Mozilla Firefox'));
-  AddBrowser('Zen', InstalledBrowser('zen.exe', 'Zen Browser'));
-  if BrowserPage.CheckListBox.Items.Count = 1 then
-    BrowserPage.SubCaptionLabel.Caption := 'No supported Firefox or Zen installation was found.';
-  BrowserPage.SelectedValueIndex := 0;
+    'One installer, choose multiple browsers.', Help, False, False);
+  if CompanionTag <> '' then begin
+    AddBrowser('Firefox', InstalledBrowser('firefox.exe', 'Mozilla Firefox'));
+    AddBrowser('Zen', InstalledBrowser('zen.exe', 'Zen Browser'));
+  end;
+  AddBrowser('Edge', InstalledBrowser('msedge.exe', 'Microsoft\Edge\Application'));
+  if BrowserPage.CheckListBox.Items.Count = 0 then
+    BrowserPage.SubCaptionLabel.Caption := 'No supported browser installation was found. PC controls are still included.';
   CompanionButton := TNewButton.Create(WizardForm);
   CompanionButton.Parent := WizardForm;
-  CompanionButton.Caption := 'Open signed browser add-on';
-  CompanionButton.SetBounds(ScaleX(18), WizardForm.NextButton.Top, ScaleX(192), WizardForm.NextButton.Height);
+  CompanionButton.Caption := 'Open selected browser add-ons';
+  CompanionButton.SetBounds(ScaleX(18), WizardForm.NextButton.Top, ScaleX(216), WizardForm.NextButton.Height);
   CompanionButton.Anchors := [akLeft, akBottom];
   CompanionButton.OnClick := @OpenSignedCompanion;
   CompanionButton.Visible := False;
 end;
 
-function SelectedBrowser(): Integer;
-begin
-  Result := 0;
-  if BrowserPage <> nil then Result := BrowserPage.SelectedValueIndex;
-end;
-
-procedure CurPageChanged(CurPageID: Integer);
+function AnyBrowserSelected(): Boolean;
 var
   Index: Integer;
 begin
+  Result := False;
+  if BrowserPage = nil then exit;
+  for Index := 0 to BrowserPage.CheckListBox.Items.Count - 1 do
+    if BrowserPage.Values[Index] then Result := True;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
   if CompanionButton = nil then exit;
-  Index := SelectedBrowser();
-  CompanionButton.Visible := (CurPageID = wpFinished) and (Index > 0);
-  if CompanionButton.Visible then begin
-    if BrowserName[Index] = 'Firefox' then
-      WizardForm.FinishedLabel.Caption := 'Bedside Remote and its PC bridge are installed. Open the Firefox add-on page below, use its signed link, then confirm in Firefox. If you see a welcome screen, finish it first.'
-    else
-      WizardForm.FinishedLabel.Caption := 'Bedside Remote and its PC bridge are installed. Open the signed add-on below, then choose Add in '
-        + BrowserName[Index] + '. If the browser shows a welcome screen first, finish it and use the same button again before you close Setup.';
-  end;
+  CompanionButton.Visible := (CurPageID = wpFinished) and AnyBrowserSelected();
+  if CompanionButton.Visible then
+    WizardForm.FinishedLabel.Caption := 'Bedside Remote and both PC bridges are installed. Open the selected add-ons below. '
+      + 'Approve each browser prompt (Firefox: click its signed link first; Edge: choose Get in the Store). '
+      + 'Edge opens the Default profile used by the Netflix Windows app. If a browser shows onboarding, finish it and retry.';
 end;
 
 procedure OpenSignedCompanion(Sender: TObject);
 var
   Index, ResultCode: Integer;
-  URL: String;
+  URL, Params: String;
 begin
-  if WizardSilent then exit;
-  Index := SelectedBrowser();
-  if Index <= 0 then exit;
-  if BrowserName[Index] = 'Firefox' then
-    URL := ExpandConstant('{app}\firefox-setup.html')
-  else URL := CompanionUrl();
-  if not ExecAsOriginalUser(BrowserPath[Index], '-new-tab "' + URL + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then begin
-    Log('Could not launch the selected browser. System error: ' + IntToStr(ResultCode));
-    MsgBox('The PC setup is complete, but Setup could not open ' + BrowserName[Index] +
-      '. The signed companion is available in the matching Bedside Remote release.', mbInformation, MB_OK);
+  if WizardSilent or (BrowserPage = nil) then exit;
+  for Index := 0 to BrowserPage.CheckListBox.Items.Count - 1 do begin
+    if BrowserPage.Values[Index] then begin
+      if BrowserName[Index] = 'Edge' then begin
+        URL := EdgeStoreUrl;
+        Params := '--profile-directory="Default" --new-tab "' + URL + '"';
+      end else begin
+        if BrowserName[Index] = 'Firefox' then
+          URL := ExpandConstant('{app}\firefox-setup.html')
+        else URL := CompanionUrl();
+        Params := '-new-tab "' + URL + '"';
+      end;
+      if not ExecAsOriginalUser(BrowserPath[Index], Params, '', SW_SHOWNORMAL, ewNoWait, ResultCode) then begin
+        Log('Could not launch the selected browser. System error: ' + IntToStr(ResultCode));
+        MsgBox('The PC setup is complete, but Setup could not open ' + BrowserName[Index] +
+          '. Open this installation destination in that browser: ' + URL, mbInformation, MB_OK);
+      end;
+    end;
   end;
 end;
 
@@ -234,7 +241,7 @@ begin
     Lines[0] := Manifest;
     if not SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\native-host.json'), Lines, False) then
       RaiseException('Could not register the browser integration manifest.');
-    Lines[0] := '{"name":"com.bedside.remote","description":"Bedside Remote Edge bridge","path":"' + JsonPath(ExpandConstant('{app}\BedsideRemote.exe')) + '","type":"stdio","allowed_origins":["chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/"]}';
+    Lines[0] := '{"name":"com.bedside.remote","description":"Bedside Remote Edge bridge","path":"' + JsonPath(ExpandConstant('{app}\BedsideRemote.exe')) + '","type":"stdio","allowed_origins":["chrome-extension://njonmppkkahpicnhbalebjbfngjfbcli/","chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/"]}';
     if not SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\native-host-edge.json'), Lines, False) then
       RaiseException('Could not register the Edge integration manifest.');
     if CompanionTag <> '' then PrepareFirefoxHandoff();

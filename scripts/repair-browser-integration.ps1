@@ -31,7 +31,7 @@ try {
             path = $executablePath
             type = 'stdio'
         }
-        if ($Browser -eq 'Edge') { $manifest.allowed_origins = @('chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/') }
+        if ($Browser -eq 'Edge') { $manifest.allowed_origins = @('chrome-extension://njonmppkkahpicnhbalebjbfngjfbcli/', 'chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/') }
         else { $manifest.allowed_extensions = @('bedside-remote@hugo2006alm') }
         [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Compress),
             [System.Text.UTF8Encoding]::new($false))
