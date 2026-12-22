@@ -50,7 +50,8 @@ public sealed class NativeBridge
     public NativeBridge(Engine engine) : this(engine, PipeName) { }
     internal NativeBridge(Engine engine, string pipeName) { this.engine = engine; this.pipeName = pipeName; }
     public const string ExtensionId = "bedside-remote@hugo2006alm";
-    public const string EdgeOrigin = "chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/";
+    public const string EdgeOrigin = "chrome-extension://njonmppkkahpicnhbalebjbfngjfbcli/";
+    public const string EdgeDevelopmentOrigin = "chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/";
     public static string PipeName => "BedsideRemote-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(WindowsIdentity.GetCurrent().User!.Value)))[..24];
     public async Task ListenAsync(CancellationToken cancellationToken)
     {
@@ -85,7 +86,7 @@ public sealed class NativeBridge
     internal static bool IsAuthorizedInvocation(string[] args)
     {
         if (args.Length == 2 && args[1] == ExtensionId && (args[0] == "--native" || Path.IsPathFullyQualified(args[0]))) return true;
-        if (args.Length is < 1 or > 2 || args[0] != EdgeOrigin) return false;
+        if (args.Length is < 1 or > 2 || (args[0] != EdgeOrigin && args[0] != EdgeDevelopmentOrigin)) return false;
         return args.Length == 1 || (args[1].StartsWith("--parent-window=", StringComparison.Ordinal) && ulong.TryParse(args[1].AsSpan("--parent-window=".Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _));
     }
     public static async Task<int> RunHostAsync(string[] args)

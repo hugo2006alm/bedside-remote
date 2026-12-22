@@ -88,7 +88,7 @@ try {
         if ((Get-Item -LiteralPath $hostKey).GetValue('') -ne $manifestPath) { throw 'Current-user native host registration is incorrect.' }
         $edgeManifestPath = Join-Path $smokePath 'native-host-edge.json'
         $edgeManifest = Get-Content -LiteralPath $edgeManifestPath -Raw -Encoding utf8 | ConvertFrom-Json
-        if ($edgeManifest.path -ne (Join-Path $smokePath 'BedsideRemote.exe') -or $edgeManifest.allowed_origins.Count -ne 1 -or $edgeManifest.allowed_origins[0] -ne 'chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/') { throw 'Edge native manifest or origin allowlist is incorrect.' }
+        if ($edgeManifest.path -ne (Join-Path $smokePath 'BedsideRemote.exe') -or $edgeManifest.allowed_origins.Count -ne 2 -or $edgeManifest.allowed_origins[0] -cne 'chrome-extension://njonmppkkahpicnhbalebjbfngjfbcli/' -or $edgeManifest.allowed_origins[1] -cne 'chrome-extension://lggdbmfkngfahhnmmibhmefgfgkgngkf/') { throw 'Edge native manifest or origin allowlist is incorrect.' }
         if ((Get-Item -LiteralPath $edgeHostKey).GetValue('') -ne $edgeManifestPath) { throw 'Edge native host registration is incorrect.' }
         if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Installation or upgrade removed app data.' }
         foreach ($item in $fixtures.GetEnumerator()) {

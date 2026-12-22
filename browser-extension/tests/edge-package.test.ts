@@ -23,6 +23,8 @@ test('Edge package keeps a fixed identity, MV3 worker and exact player host perm
   assert.ok(archive['manifest.json'] && archive['background.js'] && archive['content.js']);
   assert.equal(Buffer.from(archive['LICENSE.txt']!).toString(), readFileSync('../LICENSE', 'utf8'));
   for (const path of ['../windows/BedsideRemote.Agent/NativeBridge.cs', '../windows/installer/bedside-remote.iss', '../scripts/repair-browser-integration.ps1']) {
-    assert.ok(readFileSync(path, 'utf8').includes(identity.origin), `${path} must authorize the same exact Edge origin`);
+    const source = readFileSync(path, 'utf8');
+    assert.ok(source.includes(identity.origin), `${path} must authorize the same exact Edge development origin`);
+    assert.ok(source.includes('chrome-extension://njonmppkkahpicnhbalebjbfngjfbcli/'), `${path} must authorize the published Store origin`);
   }
 });

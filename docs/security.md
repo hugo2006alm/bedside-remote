@@ -16,7 +16,7 @@ The iOS client also pins the full leaf certificate for pairing, catalog and WebS
 - Revocation rejects future access and terminates existing authenticated sockets. Changing/resetting the server certificate requires explicitly verifying its new fingerprint.
 - Restrict remote control to private/link-local/loopback addresses. Do not forward the port, enable UPnP or open a public firewall profile. Only allow the Windows executable on trusted private networks when Windows prompts.
 
-Native Messaging allows only the fixed extension ID. The bridge validates its invocation and uses a current-user-only named pipe; it is not an unauthenticated network bridge. This boundary does not defend against arbitrary malware already running as the same Windows user. Framed JSON has a bounded size; stdout carries protocol bytes only.
+Native Messaging allows only the fixed Mozilla extension ID and the two exact Edge origins (published Store and retained development identity). No wildcard or additional browser permissions are used. The bridge validates its invocation and uses a current-user-only named pipe; it is not an unauthenticated network bridge. This boundary does not defend against arbitrary malware already running as the same Windows user. Framed JSON has a bounded size; stdout carries protocol bytes only.
 
 Updating a saved Android endpoint checks its existing certificate pin using an unauthenticated `/health` request before saving. It never sends a bearer token to an unverified replacement address. Scoped IPv6 literals use a direct numeric DNS mapping; the synthetic URL host never reaches system DNS or a proxy. Credential-list reads, writes and UI publication are serialized so overlapping pairing/removal cannot restore forgotten credentials.
 
