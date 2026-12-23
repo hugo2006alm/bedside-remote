@@ -2,16 +2,16 @@ package com.bedside.remote
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,11 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -43,27 +43,29 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 data class RemoteActions(
+    val focusVisible: (Boolean) -> Unit = {},
+    val browserVisible: (Boolean) -> Unit = {},
     val key: (String) -> Unit = {},
     val stroke: (String, List<String>) -> Unit = { _, _ -> },
-    val navigate: (String) -> Unit = key,
+    val navigate: (BrowserBinding?, String) -> Unit = { _, _ -> },
     val desktopNavigate: (String) -> Unit = key,
     val launchApp: (String) -> Unit = {},
     val drag: (String, Float, Float) -> Unit = { _, _, _ -> },
     val media: (String) -> Unit = {},
-    val browser: (String, Double?) -> Unit = { _, _ -> },
+    val browser: (BrowserBinding?, String, Double?) -> Unit = { _, _, _ -> },
     val session: (String) -> Unit = {},
-    val text: (String) -> Unit = {},
+    val textForComputer: (String, String) -> String? = { _, _ -> null },
     val pointer: (Float, Float) -> Unit = { _, _ -> },
     val click: (Boolean) -> Unit = {},
     val scroll: (Int) -> Unit = {},
@@ -78,6 +80,7 @@ data class RemoteActions(
     val pair: (String, String, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
     val cancelPairing: () -> Unit = {},
     val haptics: (Boolean) -> Unit = {},
+    val invertVerticalScroll: (Boolean) -> Unit = {},
     val reducedMotion: (Boolean) -> Unit = {},
     val lightTheme: (Boolean) -> Unit = {},
     val sensitivity: (Float) -> Unit = {},
@@ -86,22 +89,32 @@ data class RemoteActions(
 
 @Composable
 fun BedsideApp(state: AppState, model: RemoteViewModel) {
+    val device = state.selectedId
     val actions =
-        remember(model) {
+        remember(model, device) {
+            val currentComputer = {
+                device != null &&
+                    model.state.value.connected &&
+                    model.state.value.selectedId == device
+            }
             RemoteActions(
-                key = model::key,
-                stroke = model::stroke,
-                navigate = model::navigate,
-                desktopNavigate = model::desktopNavigate,
-                launchApp = model::launchApp,
-                drag = model::drag,
-                media = model::media,
-                browser = model::browser,
-                session = model::session,
-                text = model::text,
-                pointer = model::pointer,
-                click = model::click,
-                scroll = model::scroll,
+                focusVisible = model::setFocusVisible,
+                browserVisible = model::setBrowserVisible,
+                key = { key -> if (currentComputer()) model.key(key) },
+                stroke = { key, mods -> if (currentComputer()) model.stroke(key, mods) },
+                navigate = { binding, key -> if (currentComputer()) model.navigate(binding, key) },
+                desktopNavigate = { key -> if (currentComputer()) model.desktopNavigate(key) },
+                launchApp = { app -> if (currentComputer()) model.launchApp(app) },
+                drag = { phase, dx, dy -> model.drag(device, phase, dx, dy) },
+                media = { command -> if (currentComputer()) model.media(command) },
+                browser = { binding, command, position ->
+                    if (currentComputer()) model.browser(binding, command, position)
+                },
+                session = { id -> if (currentComputer()) model.session(id) },
+                textForComputer = model::textForComputer,
+                pointer = { dx, dy -> model.pointer(device, dx, dy) },
+                click = { right -> model.click(device, right) },
+                scroll = { delta -> model.scroll(device, delta) },
                 enqueue = model::enqueue,
                 queue = model::queue,
                 remove = model::remove,
@@ -116,6 +129,7 @@ fun BedsideApp(state: AppState, model: RemoteViewModel) {
                 pair = model::pair,
                 cancelPairing = model::cancelPairing,
                 haptics = model::haptics,
+                invertVerticalScroll = model::invertVerticalScroll,
                 reducedMotion = model::reducedMotion,
                 lightTheme = model::lightTheme,
                 sensitivity = model::sensitivity,
@@ -164,6 +178,18 @@ fun RemoteContent(
     var screen by rememberSaveable { mutableStateOf(Screen.REMOTE) }
     var keyboard by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    val presentationPrefs = LocalContext.current.getSharedPreferences("bedside-presentation-v1", 0)
+    var ambientEnabled by
+        remember(presentationPrefs) {
+            mutableStateOf(presentationPrefs.getBoolean("ambientAnimation", true))
+        }
+    val systemMotion = rememberSystemMotion()
+    var resumed by remember { mutableStateOf(false) }
+    var browserSurfaceRequested by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
     val updatesScope = rememberCoroutineScope()
     var release by remember { mutableStateOf<AndroidUpdates.Release?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -185,160 +211,235 @@ fun RemoteContent(
         }
     }
     LaunchedEffect(Unit) { if (!BuildConfig.DEBUG) checkUpdate(false) }
+    val guidePrefs = LocalContext.current.getSharedPreferences("bedside-guide", 0)
+    var guideSeen by
+        remember(guidePrefs) { mutableStateOf(guidePrefs.getBoolean("seen-v1", false)) }
+    var guide by rememberSaveable { mutableStateOf(false) }
+    var returnToSettings by rememberSaveable { mutableStateOf(false) }
     var shareVisible by remember(state.sharedUrl) { mutableStateOf(state.sharedUrl != null) }
     val chooseComputer =
         state.computers.size > 1 &&
             ((state.reachableIds != null && state.selectedId == null) ||
                 state.status == ConnectionStatus.RECONNECTING ||
                 state.status == ConnectionStatus.REVOKED)
+    val showFocus =
+        screen == Screen.REMOTE &&
+            !keyboard &&
+            !settings &&
+            !guide &&
+            !shareVisible &&
+            androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    androidx.lifecycle.compose.LifecycleResumeEffect(actions.focusVisible, showFocus) {
+        actions.focusVisible(showFocus)
+        onPauseOrDispose { actions.focusVisible(false) }
+    }
+    val showBrowser =
+        browserSurfaceRequested &&
+            screen == Screen.REMOTE &&
+            !keyboard &&
+            !settings &&
+            !guide &&
+            !shareVisible
+    androidx.lifecycle.compose.LifecycleResumeEffect(actions.browserVisible, showBrowser) {
+        actions.browserVisible(showBrowser)
+        onPauseOrDispose { actions.browserVisible(false) }
+    }
     LaunchedEffect(chooseComputer) {
         if (chooseComputer && screen == Screen.REMOTE) screen = Screen.DEVICES
     }
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            Row(
-                Modifier.statusBarsPadding()
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(
-                    painterResource(R.drawable.ic_brand_foreground),
-                    contentDescription = null,
-                    modifier =
-                        Modifier.padding(end = 12.dp)
-                            .size(40.dp)
-                            .background(
-                                androidx.compose.ui.graphics.Color(0xFF101113),
-                                RoundedCornerShape(12.dp),
-                            ),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Bedside Remote",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        state.selected?.name ?: "The listening desk",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(onClick = { screen = Screen.DEVICES }) {
-                    Icon(
-                        Icons.Rounded.FiberManualRecord,
-                        "Connection: ${statusLabel(state.status)}",
-                        tint =
-                            if (state.connected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
-                IconButton(onClick = { settings = true }) { Icon(Icons.Rounded.Tune, "Settings") }
-            }
-        },
-        bottomBar = {
-            NavigationBar(
-                Modifier.navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(28.dp)),
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-            ) {
-                Screen.entries.forEach { item ->
-                    NavigationBarItem(
-                        selected = screen == item,
-                        onClick = { screen = item },
-                        icon = { Icon(item.icon, item.label) },
-                        label = { Text(item.label) },
-                        colors =
-                            NavigationBarItemDefaults.colors(
-                                indicatorColor = MaterialTheme.colorScheme.surfaceVariant
-                            ),
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            if (!state.connected) {
-                Surface(
-                    onClick = { screen = Screen.DEVICES },
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (
-                            state.status == ConnectionStatus.CONNECTING ||
-                                state.status == ConnectionStatus.RECONNECTING
-                        ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(12.dp))
-                        }
+    val reduceOptionalMotion =
+        state.reducedMotion ||
+            LocalReducedMotion.current ||
+            !systemMotion.animations ||
+            systemMotion.powerSaving
+    CompositionLocalProvider(LocalReducedMotion provides reduceOptionalMotion) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbar) },
+            topBar = {
+                if (screen != Screen.REMOTE) {
+                    Row(
+                        Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            if (state.computers.isEmpty()) "Pair your computer to begin"
-                            else if (state.checkingComputers) "Checking paired computers…"
-                            else if (state.selectedId == null) "Choose a computer"
-                            else statusLabel(state.status),
-                            style = MaterialTheme.typography.bodyMedium,
+                            screen.label,
                             modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
                         )
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowForward,
-                            "Open devices",
-                            Modifier.size(18.dp),
-                        )
+                        IconButton(onClick = { settings = true }) {
+                            Icon(Icons.Rounded.Tune, "Settings")
+                        }
                     }
                 }
-            }
-            if (state.sharedUrl != null && !shareVisible)
-                TextButton(onClick = { shareVisible = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Shared YouTube video · choose action")
+            },
+            bottomBar = {
+                if (screen != Screen.REMOTE) {
+                    Surface(
+                        modifier =
+                            Modifier.navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border =
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .4f)),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            Screen.entries.forEach { item ->
+                                DockAction(
+                                    item.icon,
+                                    item.label,
+                                    item.label,
+                                    screen == item,
+                                    true,
+                                ) {
+                                    screen = item
+                                }
+                            }
+                        }
+                    }
                 }
-            Crossfade(
-                targetState = screen,
-                animationSpec = if (LocalReducedMotion.current) snap() else spring(),
-                label = "Control surface",
-            ) { active ->
-                when (active) {
-                    Screen.REMOTE -> RemoteScreen(state, actions, onKeyboard = { keyboard = true })
+            },
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                if (!state.connected) {
+                    Surface(
+                        onClick = { screen = Screen.DEVICES },
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier =
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (
+                                state.status == ConnectionStatus.CONNECTING ||
+                                    state.status == ConnectionStatus.RECONNECTING
+                            ) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Text(
+                                if (state.computers.isEmpty()) "Pair your computer to begin"
+                                else if (state.checkingComputers) "Checking paired computers…"
+                                else if (state.selectedId == null) "Choose a computer"
+                                else statusLabel(state.status),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowForward,
+                                "Open devices",
+                                Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                if (
+                    screen == Screen.REMOTE &&
+                        !guideSeen &&
+                        state.computers.isEmpty() &&
+                        !state.connected
+                ) {
+                    TextButton(
+                        onClick = { guide = true },
+                        modifier =
+                            Modifier.fillMaxWidth().semantics {
+                                contentDescription = "Try the remote"
+                            },
+                    ) {
+                        Text("Try the remote")
+                    }
+                }
+                if (state.sharedUrl != null && !shareVisible)
+                    TextButton(
+                        onClick = { shareVisible = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Shared YouTube video · choose action")
+                    }
+                // Do not retain a second interactive surface during a screen transition.
+                when (screen) {
+                    Screen.REMOTE ->
+                        RemoteScreen(
+                            state,
+                            actions,
+                            onKeyboard = { keyboard = true },
+                            onSettings = { settings = true },
+                            onQueue = { screen = Screen.QUEUE },
+                            onDevices = { screen = Screen.DEVICES },
+                            onGuide = { guide = true },
+                            showGuide = !guideSeen && state.computers.isEmpty() && !state.connected,
+                            onBrowserSurface = { browserSurfaceRequested = it },
+                            motion =
+                                PresentationMotion(
+                                    visible = resumed && showFocus,
+                                    connected = state.connected,
+                                    ambientEnabled = ambientEnabled,
+                                    systemAnimations = systemMotion.animations,
+                                    powerSaving = systemMotion.powerSaving,
+                                    reducedMotion =
+                                        state.reducedMotion || LocalReducedMotion.current,
+                                    modalOrTyping = false,
+                                    interacting = false,
+                                ),
+                        )
                     Screen.QUEUE -> QueueScreen(state, actions)
                     Screen.DEVICES -> DevicesScreen(state, actions)
                 }
             }
         }
-    }
-    if (keyboard) KeyboardDialog(state, actions, onDismiss = { keyboard = false })
-    if (settings)
-        SettingsDialog(
-            state,
-            actions,
-            release,
-            checkingUpdate,
-            updateStatus,
-            checkUpdate = { updatesScope.launch { checkUpdate(true) } },
-            onDismiss = { settings = false },
-        )
-    if (state.sharedUrl != null && shareVisible) {
-        VideoDialog(
-            state.sharedUrl,
-            state.connected,
-            actions.enqueue,
-            pending = state.videoPending,
-            accepted = state.videoAccepted,
-            acceptedUrl = state.videoAcceptedUrl,
-            error = state.error,
-            onDismiss = { actions.dismissShare() },
-            onDevices = {
-                shareVisible = false
-                screen = Screen.DEVICES
-            },
-        )
+        if (keyboard) KeyboardDialog(state, actions, onDismiss = { keyboard = false })
+        if (settings)
+            SettingsDialog(
+                state,
+                actions,
+                release,
+                checkingUpdate,
+                updateStatus,
+                ambientEnabled = ambientEnabled,
+                onAmbientEnabled = {
+                    ambientEnabled = it
+                    presentationPrefs.edit().putBoolean("ambientAnimation", it).apply()
+                },
+                checkUpdate = { updatesScope.launch { checkUpdate(true) } },
+                onPractice = {
+                    settings = false
+                    returnToSettings = true
+                    guide = true
+                },
+                onDismiss = { settings = false },
+            )
+        if (guide) {
+            PracticeGuide {
+                guidePrefs.edit().putBoolean("seen-v1", true).apply()
+                guideSeen = true
+                guide = false
+                settings = returnToSettings
+                returnToSettings = false
+            }
+        }
+        if (state.sharedUrl != null && shareVisible && !guide) {
+            VideoDialog(
+                state.sharedUrl,
+                state.connected,
+                actions.enqueue,
+                pending = state.videoPending,
+                accepted = state.videoAccepted,
+                acceptedUrl = state.videoAcceptedUrl,
+                error = state.error,
+                onDismiss = { actions.dismissShare() },
+                onDevices = {
+                    shareVisible = false
+                    screen = Screen.DEVICES
+                },
+            )
+        }
     }
 }
 
@@ -352,71 +453,544 @@ private fun statusLabel(status: ConnectionStatus) =
     }
 
 @Composable
-private fun RemoteScreen(state: AppState, actions: RemoteActions, onKeyboard: () -> Unit) {
-    var secondary by rememberSaveable { mutableStateOf(false) }
-    var appsVisible by rememberSaveable { mutableStateOf(false) }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        val compactHeight = maxHeight < 490.dp || LocalDensity.current.fontScale >= 1.5f
-        var playbackVisible by rememberSaveable { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize().padding(vertical = 6.dp)) {
-            Trackpad(state, actions, Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Control(
-                    Icons.Rounded.Keyboard,
-                    "Open keyboard",
-                    state.connected,
-                    onClick = onKeyboard,
-                )
-                Control(Icons.AutoMirrored.Rounded.ArrowBack, "Back / Escape", state.connected) {
-                    actions.key("escape")
-                }
-                Control(Icons.Rounded.Apps, "Open media apps", state.connected) {
-                    appsVisible = true
-                }
-                Control(Icons.AutoMirrored.Rounded.VolumeUp, "Windows controls", state.connected) {
-                    secondary = true
-                }
-            }
-            if (compactHeight) {
-                if (state.remote.playback != null || state.remote.sessions.isNotEmpty())
-                    TextButton(onClick = { playbackVisible = true }) { Text("Browser playback") }
-            } else if (state.remote.playback != null || state.remote.sessions.isNotEmpty()) {
-                PlaybackPanel(state, actions)
-            }
-        }
-        if (playbackVisible) {
-            AlertDialog(
-                onDismissRequest = { playbackVisible = false },
-                title = { Text("Browser playback") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        PlaybackPanel(state, actions)
-                    }
-                },
-                confirmButton = { TextButton({ playbackVisible = false }) { Text("Close") } },
+private fun DockAction(
+    icon: ImageVector,
+    label: String,
+    description: String,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    pressedChanged: (Boolean) -> Unit = {},
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    LaunchedEffect(pressed) { pressedChanged(pressed) }
+    DisposableEffect(Unit) { onDispose { pressedChanged(false) } }
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = source,
+        modifier =
+            modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).semantics {
+                contentDescription = description
+                this.selected = selected
+            },
+        colors =
+            ButtonDefaults.textButtonColors(
+                containerColor =
+                    if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                contentColor =
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
+            ),
+        shape = RoundedCornerShape(13.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, Modifier.size(22.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = if (LocalDensity.current.fontScale >= 1.5f) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
-    if (appsVisible) MediaAppsDialog(state, actions) { appsVisible = false }
+}
+
+@Composable
+private fun WindowsVolume(
+    state: AppState,
+    actions: RemoteActions,
+    onPress: (String, Boolean) -> Unit = { _, _ -> },
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Windows volume",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Control(
+            Icons.AutoMirrored.Rounded.VolumeDown,
+            "Lower Windows volume",
+            state.connected,
+            pressedChanged = { onPress("volumeDown", it) },
+        ) {
+            actions.media("volumeDown")
+        }
+        Control(
+            Icons.AutoMirrored.Rounded.VolumeOff,
+            "Mute or unmute Windows",
+            state.connected,
+            pressedChanged = { onPress("volumeMute", it) },
+        ) {
+            actions.media("mute")
+        }
+        Control(
+            Icons.AutoMirrored.Rounded.VolumeUp,
+            "Raise Windows volume",
+            state.connected,
+            pressedChanged = { onPress("volumeUp", it) },
+        ) {
+            actions.media("volumeUp")
+        }
+    }
+}
+
+@Composable
+private fun RemoteScreen(
+    state: AppState,
+    actions: RemoteActions,
+    onKeyboard: () -> Unit,
+    onSettings: () -> Unit,
+    onQueue: () -> Unit,
+    onDevices: () -> Unit,
+    onGuide: () -> Unit,
+    showGuide: Boolean,
+    onBrowserSurface: (Boolean) -> Unit,
+    motion: PresentationMotion,
+) {
+    val device = state.selectedId
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    var secondary by remember(device, state.connected) { mutableStateOf(false) }
+    var secondaryBrowser by remember(device, state.connected) { mutableStateOf(false) }
+    var secondaryFocused by remember(device, state.connected) { mutableStateOf(false) }
+    var appsVisible by remember(device, state.connected) { mutableStateOf(false) }
+    var moreVisible by remember(device, state.connected) { mutableStateOf(false) }
+    var playbackVisible by rememberSaveable(device) { mutableStateOf(false) }
+    var editing by remember(device, state.connected) { mutableStateOf(false) }
+    var draft by remember(device) { mutableStateOf(PlateDraft()) }
+    val interactions =
+        remember(device, state.connected, playbackVisible) { mutableStateMapOf<String, Boolean>() }
+    val interacting = interactions.values.any { it }
+    val contentHeld = interactions["pad"] == true || interactions["playback"] == true
+    fun contentStillHeld() = interactions["pad"] == true || interactions["playback"] == true
+    val browserAvailable = state.remote.playback != null || state.remote.sessions.isNotEmpty()
+    val presentation =
+        motion.copy(
+            modalOrTyping = editing || secondary || appsVisible || moreVisible,
+            interacting = interacting,
+        )
+    LaunchedEffect(state.acceptedTextId) { draft = draft.accepted(state.acceptedTextId) }
+    val requestsBrowser =
+        BrowserSurfacePresentation(
+                playback = playbackVisible,
+                editing = editing,
+                apps = appsVisible,
+                options = moreVisible,
+                secondary = secondary,
+                scopedBrowser = secondaryBrowser,
+                remoteFocused = windowInfo.isWindowFocused,
+                scopedDialogFocused = secondaryFocused,
+            )
+            .requestsBrowser
+    LaunchedEffect(requestsBrowser) { onBrowserSurface(requestsBrowser) }
+    DisposableEffect(Unit) { onDispose { onBrowserSurface(false) } }
+    LaunchedEffect(state.connected) { if (!state.connected) playbackVisible = false }
+    val remoteInputEnabled = motion.visible && !secondary && !appsVisible && !moreVisible
+    val latestRemoteInputEnabled by rememberUpdatedState(remoteInputEnabled)
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
+        val compactHeight = maxHeight < 420.dp || LocalDensity.current.fontScale >= 1.5f
+        val playbackHeroHeight = (maxHeight * .35f).coerceIn(144.dp, 305.dp)
+        val canCompose = editing && state.connected && device != null
+        val sideBySide = canCompose && maxHeight < 210.dp && maxWidth > 420.dp
+        val sideComposerWidth = (maxWidth * .42f).coerceIn(170.dp, 300.dp)
+        val composer: @Composable () -> Unit = {
+            if (canCompose && device != null) {
+                ContactComposer(
+                    draft,
+                    state.selected?.name,
+                    state.textPending,
+                    { draft = draft.edit(it) },
+                ) {
+                    if (draft.valid && !state.textPending) {
+                        draft = draft.submitted(actions.textForComputer(device, draft.text))
+                    }
+                }
+            }
+        }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                if (playbackVisible && !editing) {
+                    PlaybackPanel(
+                        state,
+                        actions.copy(
+                            browser = { ticket, command, position ->
+                                if (
+                                    latestRemoteInputEnabled &&
+                                        windowInfo.isWindowFocused &&
+                                        playbackVisible &&
+                                        !editing &&
+                                        !appsVisible &&
+                                        !secondary &&
+                                        !moreVisible
+                                )
+                                    actions.browser(ticket, command, position)
+                            }
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                        heroHeight = playbackHeroHeight,
+                        motion = presentation,
+                        onInteraction = { interactions["playback"] = it },
+                        onNavigation = {
+                            if (!contentStillHeld()) {
+                                secondaryBrowser = true
+                                secondaryFocused = false
+                                secondary = true
+                            }
+                        },
+                    )
+                } else if (sideBySide) {
+                    Row(
+                        Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Trackpad(
+                            state,
+                            actions,
+                            Modifier.weight(1f).fillMaxHeight(),
+                            ambient = presentation.ambient,
+                            inputEnabled = remoteInputEnabled,
+                            onInteraction = { interactions["pad"] = it },
+                        )
+                        Box(Modifier.width(sideComposerWidth)) { composer() }
+                    }
+                } else {
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Trackpad(
+                            state,
+                            actions,
+                            Modifier.fillMaxWidth().weight(1f),
+                            ambient = presentation.ambient,
+                            inputEnabled = remoteInputEnabled,
+                            onInteraction = { interactions["pad"] = it },
+                        )
+                        if (!editing) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ContextAction(
+                                    "Left click",
+                                    state.connected && remoteInputEnabled,
+                                    Modifier.weight(1f),
+                                    onPress = { interactions["left"] = it },
+                                ) {
+                                    actions.click(false)
+                                }
+                                ContextAction(
+                                    "Right click",
+                                    state.connected && remoteInputEnabled,
+                                    Modifier.weight(1f),
+                                    onPress = { interactions["right"] = it },
+                                ) {
+                                    actions.click(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (canCompose && !sideBySide) composer()
+            if (!editing && !compactHeight)
+                WindowsVolume(state, actions) { name, held -> interactions[name] = held }
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .55f)),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            ) {
+                Column(Modifier.padding(5.dp)) {
+                    if (!editing && !compactHeight) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { if (!contentStillHeld()) onDevices() },
+                                enabled = !contentHeld,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 5.dp),
+                            ) {
+                                Icon(Icons.Rounded.DesktopWindows, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        state.selected?.name ?: "Choose computer",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (
+                                        !playbackVisible &&
+                                            motion.visible &&
+                                            state.connected &&
+                                            state.foregroundApp == DeskFocus.SPOTIFY
+                                    )
+                                        Text(
+                                            "Spotify in focus",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                }
+                            }
+                            if (browserAvailable || playbackVisible) {
+                                TextButton(
+                                    onClick = { if (!contentStillHeld()) playbackVisible = true },
+                                    enabled = state.connected && !contentHeld,
+                                    modifier =
+                                        Modifier.semantics {
+                                            contentDescription = "Browser playback"
+                                        },
+                                    contentPadding = PaddingValues(horizontal = 5.dp),
+                                ) {
+                                    Icon(Icons.Rounded.PlayCircle, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        if (state.browserControl.binding != null)
+                                            state.browserControl.playback
+                                                ?.platform
+                                                ?.replaceFirstChar { it.uppercase() } ?: "Browser"
+                                        else "Browser",
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Icon(
+                                Icons.Rounded.FiberManualRecord,
+                                "Connection: ${statusLabel(state.status)}",
+                                tint =
+                                    if (state.connected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(horizontal = 6.dp).size(10.dp),
+                            )
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = .35f)
+                        )
+                    }
+                    if (editing) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            Control(Icons.Rounded.KeyboardHide, "Hide text input", !contentHeld) {
+                                if (!contentStillHeld()) editing = false
+                            }
+                            Control(Icons.Rounded.Keyboard, "Open keyboard", !contentHeld) {
+                                if (!contentStillHeld()) {
+                                    editing = false
+                                    onKeyboard()
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            DockAction(
+                                Icons.Rounded.Mouse,
+                                "Mouse",
+                                "Computer mouse",
+                                !playbackVisible && !editing,
+                                enabled = !contentHeld,
+                                modifier = Modifier.weight(1f),
+                                pressedChanged = { interactions["mouse"] = it },
+                            ) {
+                                if (!contentStillHeld()) {
+                                    editing = false
+                                    playbackVisible = false
+                                }
+                            }
+                            DockAction(
+                                Icons.Rounded.Apps,
+                                "Apps",
+                                "Open media apps",
+                                playbackVisible,
+                                state.connected && !contentHeld,
+                                modifier = Modifier.weight(1f),
+                                pressedChanged = { interactions["apps"] = it },
+                            ) {
+                                if (!contentStillHeld()) appsVisible = true
+                            }
+                            DockAction(
+                                Icons.Rounded.Keyboard,
+                                "Keyboard",
+                                if (editing) "Hide text input" else "Type on computer",
+                                editing,
+                                state.connected && device != null && !contentHeld,
+                                modifier = Modifier.weight(1f),
+                                pressedChanged = { interactions["keyboard"] = it },
+                            ) {
+                                if (!contentStillHeld()) {
+                                    playbackVisible = false
+                                    editing = !editing
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                DockAction(
+                                    Icons.Rounded.Tune,
+                                    "More",
+                                    "More controls",
+                                    moreVisible,
+                                    enabled = !contentHeld,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    pressedChanged = { interactions["more"] = it },
+                                ) {
+                                    if (!contentStillHeld()) moreVisible = true
+                                }
+                                DropdownMenu(
+                                    expanded = moreVisible,
+                                    onDismissRequest = { moreVisible = false },
+                                ) {
+                                    if (browserAvailable)
+                                        DropdownMenuItem(
+                                            text = { Text("Browser playback") },
+                                            onClick = {
+                                                moreVisible = false
+                                                editing = false
+                                                playbackVisible = true
+                                            },
+                                            enabled = state.connected,
+                                        )
+                                    DropdownMenuItem(
+                                        text = { Text("Windows controls") },
+                                        onClick = {
+                                            moreVisible = false
+                                            editing = false
+                                            secondaryBrowser = false
+                                            secondaryFocused = false
+                                            secondary = true
+                                        },
+                                        enabled = state.connected,
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Back / Escape") },
+                                        onClick = {
+                                            moreVisible = false
+                                            actions.key("escape")
+                                        },
+                                        enabled = state.connected,
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Open keyboard") },
+                                        onClick = {
+                                            moreVisible = false
+                                            editing = false
+                                            onKeyboard()
+                                        },
+                                        enabled = state.connected,
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Queue") },
+                                        onClick = {
+                                            moreVisible = false
+                                            onQueue()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Devices") },
+                                        onClick = {
+                                            moreVisible = false
+                                            onDevices()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Settings") },
+                                        onClick = {
+                                            moreVisible = false
+                                            onSettings()
+                                        },
+                                    )
+                                    if (showGuide)
+                                        DropdownMenuItem(
+                                            text = { Text("Try the remote") },
+                                            onClick = {
+                                                moreVisible = false
+                                                onGuide()
+                                            },
+                                        )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (appsVisible)
+        MediaAppsDialog(
+            state,
+            actions,
+            openPlayback =
+                if (browserAvailable)
+                    ({
+                        appsVisible = false
+                        editing = false
+                        playbackVisible = true
+                    })
+                else null,
+            dismiss = { appsVisible = false },
+        )
     if (secondary) {
         AlertDialog(
-            onDismissRequest = { secondary = false },
-            title = { Text("Windows controls") },
-            text = { SecondaryControls(state, actions) },
-            confirmButton = { TextButton({ secondary = false }) { Text("Close") } },
+            onDismissRequest = {
+                secondaryFocused = false
+                secondary = false
+            },
+            title = {
+                Text(if (secondaryBrowser) "Browser & Windows navigation" else "Windows controls")
+            },
+            text = {
+                SecondaryControls(
+                    state,
+                    actions,
+                    initialBrowser = secondaryBrowser,
+                    onBrowserFocus = { secondaryFocused = it },
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    secondaryFocused = false
+                    secondary = false
+                }) {
+                    Text("Close")
+                }
+            },
         )
     }
 }
 
 @Composable
-private fun SecondaryControls(state: AppState, actions: RemoteActions) {
-    var browserNavigation by rememberSaveable { mutableStateOf(false) }
-    val hasBrowserTarget = state.remote.activeSessionId != null
+private fun SecondaryControls(
+    state: AppState,
+    actions: RemoteActions,
+    initialBrowser: Boolean = false,
+    onBrowserFocus: (Boolean) -> Unit = {},
+) {
+    var browserNavigation by rememberSaveable { mutableStateOf(initialBrowser) }
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    LaunchedEffect(browserNavigation, window.isWindowFocused) {
+        onBrowserFocus(browserNavigation && window.isWindowFocused)
+    }
+    DisposableEffect(Unit) { onDispose { onBrowserFocus(false) } }
+    val hasBrowserTarget = state.browserControl.binding != null
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (hasBrowserTarget || browserNavigation) {
+        if (initialBrowser || hasBrowserTarget || browserNavigation) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(
                     selected = !browserNavigation,
@@ -425,22 +999,36 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
                 )
                 FilterChip(
                     selected = browserNavigation,
-                    enabled = hasBrowserTarget,
+                    enabled = initialBrowser || hasBrowserTarget,
                     onClick = { browserNavigation = true },
                     label = {
                         Text(
-                            if (state.remote.playback?.platform == "netflix") "Netflix"
+                            if (
+                                hasBrowserTarget &&
+                                    state.browserControl.playback?.platform == "netflix"
+                            )
+                                "Netflix"
                             else "Browser"
                         )
                     },
                 )
             }
         }
-        DPad(
-            state.connected && (!browserNavigation || hasBrowserTarget),
-            if (browserNavigation) actions.navigate else actions.desktopNavigate,
-        )
-        TextButton(onClick = { actions.key("home") }, enabled = state.connected) {
+        val displayedBinding = state.browserControl.binding
+        key(if (browserNavigation) displayedBinding else null) {
+            DPad(
+                state.connected &&
+                    window.isWindowFocused &&
+                    (!browserNavigation || hasBrowserTarget),
+                if (browserNavigation)
+                    ({ key -> if (window.isWindowFocused) actions.navigate(displayedBinding, key) })
+                else ({ key -> if (window.isWindowFocused) actions.desktopNavigate(key) }),
+            )
+        }
+        TextButton(
+            onClick = { if (window.isWindowFocused) actions.key("home") },
+            enabled = state.connected && window.isWindowFocused,
+        ) {
             Text("Windows Start")
         }
         Surface(
@@ -452,35 +1040,47 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
                 Modifier.padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Text(
+                    "Windows media",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Control(Icons.Rounded.SkipPrevious, "Previous media", state.connected) {
-                        actions.media("previous")
-                    }
-                    Control(Icons.Rounded.Replay10, "Seek backward", state.connected) {
-                        actions.media("seekBackward")
+                    Control(
+                        Icons.Rounded.SkipPrevious,
+                        "Previous media",
+                        state.connected && window.isWindowFocused,
+                    ) {
+                        if (window.isWindowFocused) actions.media("previous")
                     }
                     Control(
                         Icons.Rounded.PlayArrow,
                         "Play or pause media",
-                        state.connected,
+                        state.connected && window.isWindowFocused,
                         prominent = true,
                     ) {
-                        actions.media("playPause")
+                        if (window.isWindowFocused) actions.media("playPause")
                     }
-                    Control(Icons.Rounded.Forward10, "Seek forward", state.connected) {
-                        actions.media("seekForward")
-                    }
-                    Control(Icons.Rounded.SkipNext, "Next media", state.connected) {
-                        actions.media("next")
+                    Control(
+                        Icons.Rounded.SkipNext,
+                        "Next media",
+                        state.connected && window.isWindowFocused,
+                    ) {
+                        if (window.isWindowFocused) actions.media("next")
                     }
                 }
                 HorizontalDivider(
                     Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                     color = MaterialTheme.colorScheme.outline.copy(alpha = .2f),
+                )
+                Text(
+                    "Windows volume",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
                     Modifier.fillMaxWidth(),
@@ -490,19 +1090,23 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
                     Control(
                         Icons.AutoMirrored.Rounded.VolumeDown,
                         "Lower volume",
-                        state.connected,
+                        state.connected && window.isWindowFocused,
                     ) {
-                        actions.media("volumeDown")
+                        if (window.isWindowFocused) actions.media("volumeDown")
                     }
                     Control(
                         Icons.AutoMirrored.Rounded.VolumeOff,
                         "Mute or unmute",
-                        state.connected,
+                        state.connected && window.isWindowFocused,
                     ) {
-                        actions.media("mute")
+                        if (window.isWindowFocused) actions.media("mute")
                     }
-                    Control(Icons.AutoMirrored.Rounded.VolumeUp, "Raise volume", state.connected) {
-                        actions.media("volumeUp")
+                    Control(
+                        Icons.AutoMirrored.Rounded.VolumeUp,
+                        "Raise volume",
+                        state.connected && window.isWindowFocused,
+                    ) {
+                        if (window.isWindowFocused) actions.media("volumeUp")
                     }
                 }
             }
@@ -511,12 +1115,30 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
 }
 
 @Composable
-private fun MediaAppsDialog(state: AppState, actions: RemoteActions, dismiss: () -> Unit) {
+private fun MediaAppsDialog(
+    state: AppState,
+    actions: RemoteActions,
+    openPlayback: (() -> Unit)? = null,
+    dismiss: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("Open on your PC") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (openPlayback != null)
+                    OutlinedButton(
+                        openPlayback,
+                        enabled = state.connected,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.PlayCircle, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Browser playback")
+                    }
                 if (state.catalog.apps.isEmpty())
                     Text("Update the Windows agent and reconnect to load its media apps.")
                 state.catalog.apps.forEach { app ->
@@ -550,33 +1172,37 @@ private fun MediaAppsDialog(state: AppState, actions: RemoteActions, dismiss: ()
 @Composable
 @Suppress("DEPRECATION") // D-pad arrows represent absolute Windows directions, including in RTL.
 fun DPad(enabled: Boolean, onKey: (String) -> Unit) {
-    Box(
-        Modifier.size(272.dp)
+    BoxWithConstraints(
+        Modifier.widthIn(max = 272.dp)
+            .fillMaxWidth()
+            .aspectRatio(1f)
             .background(MaterialTheme.colorScheme.surface, CircleShape)
             .padding(8.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val side = (maxWidth * .25f).coerceIn(48.dp, 64.dp).value.toInt()
+        val center = (maxWidth * .32f).coerceIn(48.dp, 80.dp)
         Surface(
-            Modifier.size(128.dp),
+            Modifier.size((maxWidth * .5f).coerceAtMost(128.dp)),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.background,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .18f)),
         ) {}
         Box(Modifier.align(Alignment.TopCenter)) {
-            Control(Icons.Rounded.KeyboardArrowUp, "Move up", enabled, size = 64) { onKey("up") }
+            Control(Icons.Rounded.KeyboardArrowUp, "Move up", enabled, size = side) { onKey("up") }
         }
         Box(Modifier.align(Alignment.BottomCenter)) {
-            Control(Icons.Rounded.KeyboardArrowDown, "Move down", enabled, size = 64) {
+            Control(Icons.Rounded.KeyboardArrowDown, "Move down", enabled, size = side) {
                 onKey("down")
             }
         }
         Box(Modifier.align(Alignment.CenterStart)) {
-            Control(Icons.Rounded.KeyboardArrowLeft, "Move left", enabled, size = 64) {
+            Control(Icons.Rounded.KeyboardArrowLeft, "Move left", enabled, size = side) {
                 onKey("left")
             }
         }
         Box(Modifier.align(Alignment.CenterEnd)) {
-            Control(Icons.Rounded.KeyboardArrowRight, "Move right", enabled, size = 64) {
+            Control(Icons.Rounded.KeyboardArrowRight, "Move right", enabled, size = side) {
                 onKey("right")
             }
         }
@@ -588,7 +1214,7 @@ fun DPad(enabled: Boolean, onKey: (String) -> Unit) {
                 onKey("enter")
             },
             enabled = enabled,
-            modifier = Modifier.size(80.dp).semantics { contentDescription = "OK / Enter" },
+            modifier = Modifier.size(center).semantics { contentDescription = "OK / Enter" },
             shape = CircleShape,
             contentPadding = PaddingValues(0.dp),
             colors =
@@ -609,10 +1235,13 @@ private fun Control(
     enabled: Boolean,
     prominent: Boolean = false,
     size: Int = 48,
+    pressedChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    LaunchedEffect(pressed) { pressedChanged(pressed) }
+    DisposableEffect(Unit) { onDispose { pressedChanged(false) } }
     val scale by
         animateFloatAsState(
             if (pressed) .93f else 1f,
@@ -656,75 +1285,299 @@ private fun Control(
 }
 
 @Composable
-internal fun PlaybackPanel(state: AppState, actions: RemoteActions) {
-    val playback = state.remote.playback
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                playback?.let {
-                    "${it.platform.uppercase()} · ${it.title.ifBlank { "Browser playback" }}"
-                } ?: "Browser playback",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (
-                state.remote.sessions.isNotEmpty() &&
-                    (state.remote.sessions.size > 1 || state.remote.activeSessionId == null)
-            ) {
-                var expanded by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { expanded = true }, enabled = state.connected) {
-                        Icon(Icons.Rounded.Tab, "Choose browser tab")
-                    }
-                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                        state.remote.sessions.forEach { session ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "${if (session.sessionId == state.remote.activeSessionId) "● " else ""}${session.title}",
-                                        maxLines = 2,
-                                    )
-                                },
-                                onClick = {
-                                    actions.session(session.sessionId)
-                                    expanded = false
-                                },
+private fun ContextAction(
+    label: String,
+    enabled: Boolean,
+    modifier: Modifier,
+    icon: ImageVector? = null,
+    accent: Boolean = false,
+    onPress: (Boolean) -> Unit = {},
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    LaunchedEffect(pressed) { onPress(pressed) }
+    DisposableEffect(Unit) { onDispose { onPress(false) } }
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = source,
+        modifier = modifier.heightIn(min = 48.dp),
+        border =
+            if (accent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .6f))
+            else
+                BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = if (enabled) .7f else .3f),
+                ),
+        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 6.dp),
+    ) {
+        icon?.let {
+            Icon(it, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, maxLines = 2)
+    }
+}
+
+@Composable
+private fun CeramicTransport(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    size: Dp,
+    primary: Boolean,
+    light: Boolean,
+    reduced: Boolean,
+    pressedChanged: (Boolean) -> Unit,
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    LaunchedEffect(pressed) { pressedChanged(pressed) }
+    DisposableEffect(Unit) { onDispose { pressedChanged(false) } }
+    val pressScale by
+        animateFloatAsState(
+            if (pressed) .96f else 1f,
+            animationSpec = if (reduced) snap() else spring(),
+            label = "Ceramic press",
+        )
+    val rim = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val high = if (light) Color(0xFFF9F6ED) else Color(0xFF2C2B28)
+    val low = if (light) Color(0xFFD8D3C7) else Color(0xFF151515)
+    val haptic = LocalHapticFeedback.current
+    val haptics = LocalHapticsEnabled.current
+    IconButton(
+        onClick = {
+            if (haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        },
+        enabled = enabled,
+        interactionSource = source,
+        modifier =
+            Modifier.size(size)
+                .scale(pressScale)
+                .shadow(if (primary) 8.dp else 4.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Brush.radialGradient(listOf(high, low)))
+                .border(
+                    if (primary) 2.dp else 1.dp,
+                    rim.copy(alpha = if (enabled) .95f else .3f),
+                    CircleShape,
+                ),
+    ) {
+        Icon(
+            icon,
+            label,
+            modifier = Modifier.size(if (primary) 38.dp else 30.dp),
+            tint =
+                (if (primary) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface)
+                    .copy(alpha = if (enabled) 1f else .38f),
+        )
+    }
+}
+
+@Composable
+internal fun PlaybackPanel(
+    state: AppState,
+    actions: RemoteActions,
+    modifier: Modifier = Modifier,
+    heroHeight: Dp = 190.dp,
+    motion: PresentationMotion =
+        PresentationMotion(false, false, false, false, false, true, false, false),
+    onInteraction: (Boolean) -> Unit = {},
+    onNavigation: (() -> Unit)? = null,
+) {
+    val binding = state.browserControl.binding
+    val enabled = state.connected && binding != null
+    val playback =
+        if (binding == null) null
+        else if (state.browserControl.guarded) state.browserControl.playback
+        else state.remote.playback
+    var choosingTab by remember(state.selectedId) { mutableStateOf(false) }
+    var contentHeld by remember(binding) { mutableStateOf(false) }
+    val panelScroll = rememberScrollState()
+    val scrolling = panelScroll.isScrollInProgress
+    val canChooseTab =
+        state.remote.sessions.isNotEmpty() &&
+            (state.remote.sessions.size > 1 || state.remote.activeSessionId == null)
+    val hasSafePlayer = state.remote.extensionConnected && playback != null && binding != null
+    LaunchedEffect(canChooseTab, hasSafePlayer) {
+        if (!canChooseTab) choosingTab = false
+        if (!hasSafePlayer) contentHeld = false
+    }
+    LaunchedEffect(choosingTab, contentHeld, scrolling) {
+        onInteraction(choosingTab || contentHeld || scrolling)
+    }
+    DisposableEffect(Unit) { onDispose { onInteraction(false) } }
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .46f)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(panelScroll).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        playback?.platform?.replaceFirstChar { it.uppercase() }
+                            ?: "Browser playback",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    playback
+                        ?.title
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                }
+                if (canChooseTab) {
+                    Box {
+                        IconButton(
+                            onClick = { if (!contentHeld) choosingTab = true },
+                            enabled = state.connected && !contentHeld,
+                        ) {
+                            Icon(Icons.Rounded.Tab, "Choose browser tab")
+                        }
+                        DropdownMenu(choosingTab, onDismissRequest = { choosingTab = false }) {
+                            state.remote.sessions.forEach { session ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${if (session.sessionId == state.remote.activeSessionId) "● " else ""}${session.title}",
+                                            maxLines = 2,
+                                        )
+                                    },
+                                    onClick = {
+                                        actions.session(session.sessionId)
+                                        choosingTab = false
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        if (!state.remote.extensionConnected || playback == null) return
-        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                if (playback.duration > 0) {
-                    var seeking by
-                        remember(
-                            state.remote.activeSessionId,
-                            playback.tabId,
-                            playback.videoId,
-                            playback.title,
+            if (!state.remote.extensionConnected || playback == null || binding == null) {
+                Text(
+                    "Browser controls unavailable. Use the mouse or choose a browser tab.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                return@Column
+            }
+            // The keyed subtree revokes an in-flight gesture on a route change. A release
+            // can only use its captured binding, never the freshly rendered target.
+            key(binding) {
+                var seeking by remember(binding) { mutableStateOf<Float?>(null) }
+                var gestureBinding by remember(binding) { mutableStateOf<BrowserBinding?>(null) }
+                val pressing = remember(binding) { mutableStateMapOf<String, Boolean>() }
+                val sliderSource = remember(binding) { MutableInteractionSource() }
+                val sliderDragged by sliderSource.collectIsDraggedAsState()
+                val sliderPressed by sliderSource.collectIsPressedAsState()
+                val held =
+                    seeking != null || sliderDragged || sliderPressed || pressing.values.any { it }
+                LaunchedEffect(held) { contentHeld = held }
+                val caps = playback.capabilities
+                val seekable = browserSeekAvailable(caps, playback.duration)
+                LaunchedEffect(seekable, motion.visible, choosingTab) {
+                    if (!seekable || !motion.visible || choosingTab) {
+                        seeking = null
+                        gestureBinding = null
+                    }
+                }
+                if (seekable || "playPause" in caps) {
+                    BoxWithConstraints(
+                        Modifier.fillMaxWidth()
+                            .height(heroHeight)
+                            .etchedPlate(state.lightTheme, enabled),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (motion.ambient && !held && !choosingTab && !scrolling)
+                            AmbientReflection(Modifier.matchParentSize())
+                        AcquisitionCue(
+                            binding.revision,
+                            motion.contextCue && !held && !choosingTab && !scrolling,
+                            Modifier.matchParentSize(),
+                        )
+                        val side = (maxWidth * .25f).coerceIn(48.dp, 78.dp)
+                        val center = (maxWidth * .34f).coerceIn(64.dp, 112.dp)
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            mutableStateOf<Float?>(null)
+                            if (seekable)
+                                CeramicTransport(
+                                    Icons.Rounded.Replay10,
+                                    "Browser back 10 seconds",
+                                    enabled,
+                                    side,
+                                    false,
+                                    state.lightTheme,
+                                    motion.reducedMotion ||
+                                        !motion.systemAnimations ||
+                                        motion.powerSaving,
+                                    { pressing["back"] = it },
+                                ) {
+                                    actions.browser(
+                                        binding,
+                                        "seek",
+                                        (playback.position - 10).coerceAtLeast(0.0),
+                                    )
+                                }
+                            if ("playPause" in caps)
+                                CeramicTransport(
+                                    if (playback.paused) Icons.Rounded.PlayArrow
+                                    else Icons.Rounded.Pause,
+                                    if (playback.paused) "Play browser" else "Pause browser",
+                                    enabled,
+                                    center,
+                                    true,
+                                    state.lightTheme,
+                                    motion.reducedMotion ||
+                                        !motion.systemAnimations ||
+                                        motion.powerSaving,
+                                    { pressing["play"] = it },
+                                ) {
+                                    actions.browser(binding, "playPause", null)
+                                }
+                            if (seekable)
+                                CeramicTransport(
+                                    Icons.Rounded.Forward10,
+                                    "Browser forward 10 seconds",
+                                    enabled,
+                                    side,
+                                    false,
+                                    state.lightTheme,
+                                    motion.reducedMotion ||
+                                        !motion.systemAnimations ||
+                                        motion.powerSaving,
+                                    { pressing["forward"] = it },
+                                ) {
+                                    actions.browser(
+                                        binding,
+                                        "seek",
+                                        (playback.position + 10).coerceAtMost(
+                                            if (playback.duration > 0) playback.duration
+                                            else Double.MAX_VALUE
+                                        ),
+                                    )
+                                }
                         }
-                    Slider(
-                        value =
-                            seeking
-                                ?: playback.position
-                                    .toFloat()
-                                    .coerceIn(0f, playback.duration.toFloat()),
-                        onValueChange = { seeking = it },
-                        onValueChangeFinished = {
-                            seeking?.let { actions.browser("seek", it.toDouble()) }
-                            seeking = null
-                        },
-                        valueRange = 0f..playback.duration.toFloat(),
-                        enabled = state.connected && "seek" in playback.capabilities,
-                        modifier = Modifier.semantics { contentDescription = "Playback position" },
-                    )
+                    }
+                }
+                if (seekable) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
                             timeLabel(seeking?.toDouble() ?: playback.position),
@@ -735,98 +1588,116 @@ internal fun PlaybackPanel(state: AppState, actions: RemoteActions) {
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                } else
+                    Slider(
+                        value =
+                            seeking
+                                ?: playback.position
+                                    .toFloat()
+                                    .coerceIn(0f, playback.duration.toFloat()),
+                        onValueChange = {
+                            if (seeking == null) gestureBinding = binding
+                            seeking = it
+                        },
+                        onValueChangeFinished = {
+                            seeking?.let { position ->
+                                gestureBinding?.let {
+                                    actions.browser(it, "seek", position.toDouble())
+                                }
+                            }
+                            seeking = null
+                            gestureBinding = null
+                        },
+                        valueRange = 0f..playback.duration.toFloat(),
+                        enabled = enabled,
+                        interactionSource = sliderSource,
+                        modifier = Modifier.semantics { contentDescription = "Playback position" },
+                    )
+                } else if (playback.duration <= 0 || !playback.duration.isFinite())
                     Text("Live or duration unavailable", style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    if ("seek" in playback.capabilities)
-                        Control(
-                            Icons.Rounded.Replay10,
-                            "Browser back 10 seconds",
-                            state.connected,
-                        ) {
-                            actions.browser("seek", (playback.position - 10).coerceAtLeast(0.0))
-                        }
-                    if ("playPause" in playback.capabilities)
-                        Control(
-                            if (playback.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            if (playback.paused) "Play browser" else "Pause browser",
-                            state.connected,
-                            prominent = true,
-                        ) {
-                            actions.browser("playPause", null)
-                        }
-                    if ("seek" in playback.capabilities)
-                        Control(
-                            Icons.Rounded.Forward10,
-                            "Browser forward 10 seconds",
-                            state.connected,
-                        ) {
-                            actions.browser(
-                                "seek",
-                                (playback.position + 10).coerceAtMost(
-                                    if (playback.duration > 0) playback.duration
-                                    else Double.MAX_VALUE
-                                ),
-                            )
-                        }
-                    if ("fullscreen" in playback.capabilities)
-                        Control(Icons.Rounded.Fullscreen, "Toggle fullscreen", state.connected) {
-                            actions.browser("fullscreen", null)
-                        }
-                }
-                val contextualActions = buildList {
-                    add("skipIntro" to "Skip intro")
-                    add("skipRecap" to "Skip recap")
-                    add("nextEpisode" to "Next episode")
+                val contextual = buildList {
+                    if ("skipIntro" in caps) add("skipIntro" to "Skip intro")
+                    if ("skipRecap" in caps) add("skipRecap" to "Skip recap")
                     if (playback.platform == "netflix") {
-                        if (
-                            "audio" in playback.capabilities || "subtitles" in playback.capabilities
-                        )
+                        if ("audio" in caps || "subtitles" in caps)
                             add(
-                                (if ("audio" in playback.capabilities) "audio" else "subtitles") to
+                                (if ("audio" in caps) "audio" else "subtitles") to
                                     "Audio & subtitles"
                             )
                     } else {
-                        add("subtitles" to "Subtitles")
-                        add("audio" to "Audio")
+                        if ("subtitles" in caps) add("subtitles" to "Subtitles")
+                        if ("audio" in caps) add("audio" to "Audio")
+                    }
+                    if ("nextEpisode" in caps) add("nextEpisode" to "Next episode")
+                }
+                val skip = contextual.filter { it.first in setOf("skipIntro", "skipRecap") }
+                skip.forEach { (command, label) ->
+                    key(command) {
+                        ContextAction(
+                            label,
+                            enabled,
+                            Modifier.fillMaxWidth(),
+                            Icons.Rounded.FastForward,
+                            accent = true,
+                            onPress = { pressing[command] = it },
+                        ) {
+                            actions.browser(binding, command, null)
+                        }
                     }
                 }
-                val available = contextualActions.filter { it.first in playback.capabilities }
-                if (available.isNotEmpty()) {
-                    var expanded by remember { mutableStateOf(false) }
-                    Box {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val (command, label) = available.first()
-                            TextButton(
-                                onClick = { actions.browser(command, null) },
-                                enabled = state.connected,
-                            ) {
-                                Text(label, maxLines = 1)
-                            }
-                            if (available.size > 1) {
-                                TextButton(onClick = { expanded = true }) { Text("More") }
-                            }
-                        }
-                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                            available.drop(1).forEach { (command, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    enabled = state.connected,
-                                    onClick = {
-                                        expanded = false
-                                        actions.browser(command, null)
-                                    },
-                                )
+                val secondary = contextual.filterNot { it in skip }
+                val largeText = LocalDensity.current.fontScale >= 1.5f
+                secondary.chunked(if (largeText) 1 else 2).forEach { group ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        group.forEach { (command, label) ->
+                            key(command) {
+                                ContextAction(
+                                    label,
+                                    enabled,
+                                    Modifier.weight(1f),
+                                    if (command == "nextEpisode") Icons.Rounded.SkipNext
+                                    else Icons.Rounded.Subtitles,
+                                    onPress = { pressing[command] = it },
+                                ) {
+                                    actions.browser(binding, command, null)
+                                }
                             }
                         }
                     }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    if (onNavigation != null)
+                        TextButton(
+                            onClick = onNavigation,
+                            enabled = enabled,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.Explore, null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Navigate")
+                        }
+                    if ("fullscreen" in caps)
+                        Control(
+                            Icons.Rounded.FullscreenExit,
+                            "Exit fullscreen",
+                            enabled,
+                            pressedChanged = { pressing["fullscreen"] = it },
+                        ) {
+                            actions.browser(binding, "fullscreen", null)
+                        }
                 }
                 playback.error?.let {
                     Text(
                         it,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -856,60 +1727,54 @@ private fun timeLabel(seconds: Double): String {
 }
 
 @Composable
-private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier) {
-    var dragHeld by remember { mutableStateOf(false) }
-    val currentActions by rememberUpdatedState(actions)
-    LaunchedEffect(dragHeld, state.connected) {
-        if (dragHeld && state.connected)
+private fun Trackpad(
+    state: AppState,
+    actions: RemoteActions,
+    modifier: Modifier,
+    ambient: Boolean = false,
+    inputEnabled: Boolean = true,
+    onInteraction: (Boolean) -> Unit = {},
+) {
+    val enabled = state.connected && inputEnabled
+    var dragHeld by remember(state.selectedId) { mutableStateOf(false) }
+    // Keep the original target through the final release, even during recomposition.
+    LaunchedEffect(dragHeld, enabled, state.selectedId) {
+        if (dragHeld && enabled)
             while (true) {
                 kotlinx.coroutines.delay(500)
-                currentActions.drag("move", 0f, 0f)
+                actions.drag("move", 0f, 0f)
             }
     }
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(19.dp))
-            .background(Color(0xFF14292E))
-            .drawBehind {
-                val center = Offset(size.width * .78f, size.height * .38f)
-                val disc = minOf(size.width * 1.1f, size.height * 1.33f)
-                val ink = Color(0xFFD7EC9E)
-                repeat(18) { i ->
-                    drawCircle(
-                        ink.copy(alpha = if (i % 5 == 0) .27f else .11f),
-                        disc * (.12f + i * .018f),
-                        center,
-                        style = Stroke(1.dp.toPx()),
-                    )
-                }
-                drawCircle(ink, 3.dp.toPx(), center)
-            }
+            .etchedPlate(state.lightTheme, state.connected)
             .semantics {
                 contentDescription =
                     "Computer trackpad. Slide to move, double-tap and hold to drag, tap two fingers for right click, slide two fingers to scroll."
+                if (!enabled) disabled()
                 customActions =
                     listOf(
                         CustomAccessibilityAction("Left click") {
-                            if (state.connected) {
+                            if (enabled) {
                                 actions.click(false)
                                 true
                             } else false
                         },
                         CustomAccessibilityAction("Right click") {
-                            if (state.connected) {
+                            if (enabled) {
                                 actions.click(true)
                                 true
                             } else false
                         },
                         CustomAccessibilityAction("Scroll up") {
-                            if (state.connected) {
+                            if (enabled) {
                                 actions.scroll(120)
                                 true
                             } else false
                         },
                         CustomAccessibilityAction("Scroll down") {
-                            if (state.connected) {
+                            if (enabled) {
                                 actions.scroll(-120)
                                 true
                             } else false
@@ -917,31 +1782,35 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
                     )
             }
             .pointerInput(
-                state.connected,
+                state.selectedId,
+                enabled,
                 state.sensitivity,
                 state.catalog.controls,
+                state.invertVerticalScroll,
                 state.dragRejected,
             ) {
-                if (!state.connected) return@pointerInput
+                if (!enabled) return@pointerInput
                 val gesture =
                     TrackpadGesture(
                         viewConfiguration.touchSlop,
                         viewConfiguration.doubleTapTimeoutMillis,
                         viewConfiguration.longPressTimeoutMillis,
-                        "drag" in state.catalog.controls,
+                        invertVerticalScroll = state.invertVerticalScroll,
+                        dragSupported = "drag" in state.catalog.controls,
                     ) { action ->
                         when (action) {
-                            is TrackpadAction.Move -> currentActions.pointer(action.dx, action.dy)
-                            is TrackpadAction.Scroll -> currentActions.scroll(action.delta)
-                            is TrackpadAction.Click -> currentActions.click(action.right)
+                            is TrackpadAction.Move -> actions.pointer(action.dx, action.dy)
+                            is TrackpadAction.Scroll -> actions.scroll(action.delta)
+                            is TrackpadAction.Click -> actions.click(action.right)
                             is TrackpadAction.Drag ->
-                                currentActions.drag(action.phase, action.dx, action.dy)
+                                actions.drag(action.phase, action.dx, action.dy)
                         }
                     }
                 try {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
+                        onInteraction(true)
                         gesture.down(down.uptimeMillis, down.position.x, down.position.y)
                         dragHeld = gesture.dragging
                         var previousCount = 1
@@ -962,26 +1831,31 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
                                 gesture.up(event.changes.maxOf { it.uptimeMillis })
                             dragHeld = gesture.dragging
                         } while (event.changes.any { it.pressed })
+                        onInteraction(false)
                     }
                 } finally {
                     gesture.cancel()
                     dragHeld = false
+                    onInteraction(false)
                 }
             },
         contentAlignment = Alignment.BottomStart,
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (ambient) AmbientReflection(Modifier.matchParentSize())
+        if (!state.connected)
             Text(
-                "Touchpad",
-                style = MaterialTheme.typography.headlineMedium,
-                color = Color(0xFFF5F2E6),
-            )
-            Text(
-                if (state.connected) "Slide to move · Tap to click" else "Pair a computer to start",
+                "Pair a computer to start",
+                Modifier.padding(18.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFD7EC9E),
             )
-        }
+        else
+            Text(
+                "Slide to move · Tap to click",
+                Modifier.padding(18.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
     }
 }
 
@@ -1586,7 +2460,10 @@ private fun SettingsDialog(
     release: AndroidUpdates.Release?,
     checkingUpdate: Boolean,
     updateStatus: String?,
+    ambientEnabled: Boolean,
+    onAmbientEnabled: (Boolean) -> Unit,
     checkUpdate: () -> Unit,
+    onPractice: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1599,6 +2476,7 @@ private fun SettingsDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                TextButton(onClick = onPractice) { Text("Practice the controls") }
                 SettingToggle(
                     "Haptic feedback",
                     "Subtle touch feedback; off by default",
@@ -1612,10 +2490,23 @@ private fun SettingsDialog(
                     actions.reducedMotion,
                 )
                 SettingToggle(
+                    "Ambient reflection",
+                    "Subtle light while this remote is visible and idle; pauses in power saver",
+                    ambientEnabled,
+                    onAmbientEnabled,
+                )
+                SettingToggle(
                     "Light appearance",
                     "Midnight appearance is the default",
                     state.lightTheme,
                     actions.lightTheme,
+                )
+                SettingToggle(
+                    "Invert vertical scroll",
+                    if (state.invertVerticalScroll) "Two fingers down scrolls down."
+                    else "Two fingers down scrolls up.",
+                    state.invertVerticalScroll,
+                    actions.invertVerticalScroll,
                 )
                 Text("Pointer sensitivity", style = MaterialTheme.typography.titleSmall)
                 Slider(

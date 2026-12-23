@@ -12,6 +12,14 @@ This file is the shared implementation contract. All components must follow thes
 - `GET /health` returns only `{version:1,name:string}`. No control is possible without authentication. LAN includes RFC1918 IPv4, loopback, IPv6 link-local and ULA only.
 - Optional `GET /apps` requires the same bearer authentication and pinned TLS as WSS. It returns `{version:1,controls:["drag","desktopNavigation","keyStudio"],apps:[{appId,name,kind:"app"|"browser"}]}`. The fixed IDs are `youtube`, `netflix`, `spotify`, `stremio`, `vlc`; the catalog contains no executable paths. Older agents may return 404. This separate endpoint preserves the strict v1 state shape; Android sends new input/launch actions only when advertised.
 
+### Foreground presentation hint (optional)
+
+A paired client can read `GET /context/v1` over the same pinned HTTPS connection with the WSS bearer credential. A successful response is non-cacheable and has exactly two fields: `{"version":1,"foregroundAppId":"spotify"}` or `{"version":1,"foregroundAppId":null}`. The identifier is a presentation hint, not a command target. On unknown IDs, a missing endpoint (404), invalid data, an error, a new device/session or backgrounding, show the universal surface; never replay commands or assume the last app is still focused. An authorization failure is not legacy support. No field or capability is added to the existing WebSocket state.
+
+The first observer deliberately recognizes only the exact Spotify Store package family **and** application ID attached to the foreground window's owning process. Check local console and input desktop both before and after the HWND/thread/process sample. Locked/remote sessions, switching windows, Win32 Spotify, browsers, arbitrary executables, music playing in the background and unresolved app hosts yield unknown. No window enumeration, titles, URLs, paths, process IDs, clipboard, focus history, command redirection or new browser permissions. See the [foreground API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getforegroundwindow), [input desktop](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-openinputdesktop) and [package application ID](https://learn.microsoft.com/windows/win32/api/appmodel/nf-appmodel-getapplicationusermodelid).
+
+iOS and Android read only while a paired socket has delivered state and the remote surface is visible/active. Both pin the selected PC, bound responses to 4 KiB and three seconds, discard late results, pause on authorization/legacy errors, and back off after temporary failures. The optional Spotify indicator never selects a player or emits a command.
+
 ### PC Key Studio
 
 An agent advertising `keyStudio` accepts one physical PC key plus zero to four **distinct** modifiers (`ctrl`, `alt`, `shift`, `win`). A complete down/up sequence is delivered in one Windows input batch, with modifiers released in reverse order. No persistent key latch, macro, numeric keycode, arbitrary command string or key repeat is accepted. A phone clears its local modifier selection after one action and never resends a stroke across sessions. A partial batch releases only presses that were actually inserted. A physically held modifier or primary key rejects the stroke; secure-attention and workstation-lock shortcuts are not supported. The agent continues to run unelevated.
@@ -84,3 +92,80 @@ Native focus commands are `navigateUp`, `navigateDown`, `navigateLeft`, `navigat
 Content snapshots carry a per-document instance ID. On route changes the background requests a fresh snapshot and preserves the selected tab. A new instance or sender/current URL mismatch requires proof from the current top document, preventing old documents from restoring stale state while allowing History API navigation. Rejected snapshots are retried even if media values have not changed.
 
 Incompatible protocol changes require a new major protocol version. Application releases share one SemVer; protocol v1 components remain compatible across application patch/minor releases.
+
+### Optional guarded browser route (v1)
+
+This is opt-in. The agent advertises `guardedBrowserV1` in authenticated
+`GET /apps` controls; an older agent has no marker. An authenticated
+`GET /browser/target/v1` (same pinned TLS and bearer device token, no-store,
+4 KiB maximum) returns exactly `{version:1,target:null}` or
+`{version:1,target:{sessionId,routeId,playback}}`. Playback is a bounded
+legacy playback snapshot without route metadata or thumbnail destinations.
+A target is published only when the selected native session and its selected
+tab agree and that specific top document has supplied a route. The mobile
+routeId is an independently issued selection lease: switching away and back
+(including across native peers) always retires the captured token even if the
+underlying document route is unchanged. Ordinary
+legacy socket states and commands retain their existing strict shape.
+
+New websocket actions are `browser.commandFor {sessionId,routeId,command,position?}`
+and `browser.navigateFor {sessionId,routeId,key}`. Allowed commands, seek
+position and navigation keys follow the existing allowlists. Route IDs are
+opaque canonical nonzero UUIDs, not URLs or player identifiers; they cannot
+be inferred from title, app name or tab ID. Capture the route at interaction
+start; never replace it with a fresh target at dispatch. Missing/stale targets
+or capabilities fail closed; never fall back to the legacy action, auto-retry,
+or select a different tab automatically.
+
+Native mobile clients negotiate from a successful authenticated and validated
+catalog (or the explicit older-agent catalog 404). Once the guard is advertised,
+a null target, malformed/oversized response, request failure or absent extension
+route never downgrades that connection to legacy browser commands. Older agents
+without the marker retain explicit manual browser controls only. Universal
+Windows navigation is a separate route; a foreground hint never changes it
+into browser navigation.
+
+While browser controls are visible on the connected PC, clients read the
+bounded pinned endpoint sequentially, bind each rendered control to the
+current local connection/selection revision and opaque lease, and expire the
+sample at most three seconds after the request began. A gesture keeps its
+original ticket; route changes remove old controls and reject stale releases,
+including a local A→B→A transition. The final transport dispatch rechecks that
+ticket and matching capabilities; queued commands also recheck before sending.
+A delayed acknowledgement or timeout from a revoked ticket must not alter
+the current browser UI. Neither client automatically follows foreground
+applications or translates a failed guarded action into an unguarded one.
+
+The new agent offers an optional framed native message
+`{version:1,type:"native.features",features:["guardedBrowserV1"]}`.
+The extension sends `browser.routedState` only after that explicit offer,
+with the existing complete tab state and each tab's `routeId` (UUID or null
+for unknown/legacy content). Old extensions ignore the offer, old agents
+never send it, and either combination remains legacy. The agent strips
+route metadata from existing socket snapshots. On a new connection, the
+extension invalidates prior routes and asks each current top document for a
+fresh route. Document replacement, SPA navigation, selected media object/source
+replacement and pagehide/BFCache restoration invalidate the content lease.
+Switching browser selection retires the outgoing document route, including an
+A→B→A roundtrip; closing the selected tab waits for explicit activation or
+selection rather than publishing an arbitrary remaining player. Normal
+playback progress does not rotate either lease. No private page URL or media source is added to
+the native or socket protocol.
+
+Guarded dispatch uses a distinct framed
+`browser.routedCommand {version:1,type,id,tabId,expectedRouteId,command,position?}`;
+the engine translates the mobile lease to the exact content route and rechecks
+active session, mobile lease and capability after acquiring the native send lock
+before initiating the frame write. Once the frame write starts it is dispatched,
+not a distributed cancellation guarantee. The extension
+checks active tab and route before sending to frame 0, and the content
+recomputes route/capability before acting and route again before multi-step
+mutations. No open/select action is permitted on this envelope. Only
+`browser.guardedResult {version:1,type,id,routeId,ok,error?}` with the original
+request ID, original route and native peer can complete it. A legitimate
+navigation may change the route as its own effect; the acknowledgement is
+still for the original request, never for a replacement target. A delayed
+result from a disconnected native port is discarded. This route is explicit
+browser selection only, not Windows foreground detection. The mobile UI must
+negotiate and bind gestures before enabling contextual auto-follow; legacy
+clients have no new protection.

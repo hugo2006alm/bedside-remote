@@ -13,7 +13,8 @@ function candidates(doc: Document): HTMLElement[] {
       rect.right > 0 && rect.left < (doc.defaultView?.innerWidth ?? Infinity);
   }).slice(0, 1000);
 }
-function select(doc: Document, element: HTMLElement) {
+function select(doc: Document, element: HTMLElement, guard: () => void) {
+  guard();
   if (!doc.getElementById('bedside-remote-focus-style')) {
     const style = doc.createElement('style'); style.id = 'bedside-remote-focus-style';
     style.textContent = '[data-bedside-remote-focus="true"]{outline:3px solid #D8B57A!important;outline-offset:4px!important}';
@@ -21,33 +22,35 @@ function select(doc: Document, element: HTMLElement) {
   }
   focused.get(doc)?.removeAttribute('data-bedside-remote-focus');
   if (!element.matches('a[href],button,input,select,textarea,[tabindex]')) element.tabIndex = -1;
-  element.focus({ preventScroll: true });
+  guard(); element.focus({ preventScroll: true });
+  guard();
   if (doc.activeElement !== element) throw new Error('This element could not receive focus.');
   element.setAttribute('data-bedside-remote-focus', 'true'); focused.set(doc, element);
   element.addEventListener('blur', () => {
     element.removeAttribute('data-bedside-remote-focus');
     if (focused.get(doc) === element) focused.delete(doc);
   }, { once: true });
-  element.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  guard(); element.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 }
-export function navigate(doc: Document, command: NavigationCommand): void {
+export function navigate(doc: Document, command: NavigationCommand, guard: () => void = () => {}): void {
+  guard();
   const items = candidates(doc);
   const current = items.find(element => element === doc.activeElement) ?? items.find(element => element === focused.get(doc));
   if (command === 'navigateBack') {
     const close = items.find(element => element.matches('[data-uia="player-back-to-browse"], [data-uia="previewModal-closebtn"], [data-uia="close-button"]'));
-    if (close) { close.click(); return; }
+    if (close) { guard(); close.click(); return; }
     throw new Error('No visible Back control is available. Use the universal Back key.');
   }
   if (command === 'navigateEnter') {
     if (!current) throw new Error('Select an item with an arrow before pressing OK.');
-    current.click(); return;
+    guard(); current.click(); return;
   }
   if (!current) {
     const height = doc.defaultView?.innerHeight ?? Infinity;
     const first = items.filter(element => { const rect = element.getBoundingClientRect(); return rect.bottom > 0 && rect.top < height; })
       .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top || a.getBoundingClientRect().left - b.getBoundingClientRect().left)[0];
     if (!first) throw new Error('No selectable element is available on this page.');
-    select(doc, first); return;
+    select(doc, first, guard); return;
   }
   const origin = current.getBoundingClientRect();
   const horizontal = command === 'navigateLeft' || command === 'navigateRight';
@@ -61,5 +64,5 @@ export function navigate(doc: Document, command: NavigationCommand): void {
     return { element, primary, score: primary + 3 * secondary + (aligned ? 0 : 1000) };
   }).filter(item => item.primary > 2).sort((a, b) => a.score - b.score);
   if (!ranked.length) return;
-  select(doc, ranked[0]!.element);
+  select(doc, ranked[0]!.element, guard);
 }

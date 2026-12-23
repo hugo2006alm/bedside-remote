@@ -1,17 +1,21 @@
 import SwiftUI
 import UIKit
 
-/// The listening desk: a quiet paper panel and an ink turntable. The artwork also
+/// The listening desk: a graphite contact plate with a brass spindle. The artwork also
 /// identifies the gesture surface; it has no gestures or accessibility focus of its own.
 enum Desk {
     static let paper = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red: 0.06, green: 0.10, blue: 0.12, alpha: 1) : UIColor(red: 0.96, green: 0.95, blue: 0.91, alpha: 1)
+        traits.userInterfaceStyle == .dark ? UIColor(red: 10/255.0, green: 10/255.0, blue: 11/255.0, alpha: 1) : UIColor(red: 0.96, green: 0.95, blue: 0.91, alpha: 1)
     })
-    static let ink = Color(red: 0.075, green: 0.16, blue: 0.18)
-    static let pearl = Color(red: 0.98, green: 0.97, blue: 0.91)
-    static let signal = Color(red: 0.85, green: 0.94, blue: 0.63)
+    static let ink = Color(red: 16/255.0, green: 17/255.0, blue: 17/255.0)
+    static let pearl = Color(red: 238/255.0, green: 237/255.0, blue: 229/255.0)
+    static let edge = Color(red: 0.105, green: 0.108, blue: 0.11)
+    static let signal = Color(red: 228/255.0, green: 198/255.0, blue: 145/255.0)
+    static let dock = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.095, green: 0.097, blue: 0.1, alpha: 1) : UIColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1)
+    })
     static let accent = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red: 0.74, green: 0.86, blue: 0.55, alpha: 1) : UIColor(red: 0.18, green: 0.35, blue: 0.24, alpha: 1)
+        traits.userInterfaceStyle == .dark ? UIColor(red: 228/255.0, green: 198/255.0, blue: 145/255.0, alpha: 1) : UIColor(red: 0.36, green: 0.27, blue: 0.12, alpha: 1)
     })
 }
 
@@ -19,15 +23,19 @@ struct Platter: View {
     let connected: Bool
     var body: some View {
         Canvas { context, size in
-            let side = min(size.width * 1.1, size.height * 1.33)
-            let center = CGPoint(x: size.width * 0.78, y: size.height * 0.38)
-            let groove = connected ? Desk.signal : Desk.pearl
-            for index in 0..<18 {
-                let radius = side * (0.12 + CGFloat(index) * 0.018)
-                let circle = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-                context.stroke(Path(ellipseIn: circle), with: .color(groove.opacity(index % 5 == 0 ? 0.27 : 0.11)), lineWidth: index % 5 == 0 ? 1.3 : 0.8)
+            let radius = max(size.width, size.height) * 0.84
+            let center = CGPoint(x: size.width * 0.63, y: size.height * 0.52)
+            var etching = context
+            etching.translateBy(x: center.x, y: center.y)
+            etching.rotate(by: .degrees(-23))
+            let metal = connected ? Desk.signal : Desk.pearl
+            for index in 1...40 {
+                let x = radius * CGFloat(index) / 40
+                let y = x * 0.63
+                let ring = CGRect(x: -x, y: -y, width: 2 * x, height: 2 * y)
+                etching.stroke(Path(ellipseIn: ring), with: .color(metal.opacity(index.isMultiple(of: 5) ? 0.17 : 0.075)), lineWidth: 0.65)
             }
-            context.fill(Path(ellipseIn: CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8)), with: .color(groove))
+            etching.fill(Path(ellipseIn: CGRect(x: -4, y: -4, width: 8, height: 8)), with: .color(metal))
         }
         .accessibilityHidden(true).allowsHitTesting(false)
     }
