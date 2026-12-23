@@ -37,6 +37,8 @@ private struct PracticeGuide: View {
     @State private var playing = true
     @FocusState private var editing: Bool
     @AccessibilityFocusState private var readingTitle: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("reduceRemoteMotion") private var reduceRemoteMotion = false
 
     private var title: String { ["Move the pointer", "Write with your phone", "Control playback"][step] }
     private var instruction: String {
@@ -98,7 +100,7 @@ private struct PracticeGuide: View {
                     Button(step == 2 ? "Finish" : "Next") {
                         if step == 2 { close() } else {
                             editing = false
-                            step += 1
+                            withAnimation(reduceMotion || reduceRemoteMotion ? nil : .easeInOut(duration: 0.24)) { step += 1 }
                             readingTitle = true
                         }
                     }.buttonStyle(.borderedProminent).frame(minHeight: 44)
@@ -107,7 +109,7 @@ private struct PracticeGuide: View {
                  .padding(22).frame(maxWidth: .infinity)
             }
             .background(Desk.paper)
-            .navigationTitle("Practice the controls")
+            .navigationTitle(step == 0 ? "Bedside Remote" : "Practice the controls")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Skip", action: close) } }
         }

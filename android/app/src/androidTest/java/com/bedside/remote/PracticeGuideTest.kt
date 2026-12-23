@@ -48,7 +48,8 @@ class PracticeGuideTest {
             compose.onNodeWithContentDescription("Try the remote").assertDoesNotExist()
             compose.onNodeWithText("Pair your computer to begin").assertExists()
 
-            compose.onNodeWithContentDescription("Settings").performClick()
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
             compose.onNodeWithText("Practice the controls").performScrollTo().performClick()
             compose.onNodeWithText("Move the pointer").assertIsDisplayed()
             compose.onNodeWithText("Next").performClick()
