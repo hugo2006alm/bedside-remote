@@ -1,6 +1,16 @@
 import XCTest
 
 final class RemoteUITests: XCTestCase {
+    private func tapNativeSwitch(_ toggle: XCUIElement, expect value: String) {
+        XCTAssertTrue(toggle.isHittable)
+        // The accessibility element may span the complete Form row rather than the
+        // physical switch. Tap its trailing native control, not the label.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        XCTAssertEqual(toggle.value as? String, value)
+    }
+
     func testInvertScrollChoiceSurvivesRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["--preview-state", "idle"]
@@ -10,16 +20,14 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         let original = toggle.value as? String
         XCTAssertTrue(original == "0" || original == "1")
-        toggle.tap()
         let expected = original == "0" ? "1" : "0"
-        XCTAssertEqual(toggle.value as? String, expected)
+        tapNativeSwitch(toggle, expect: expected)
         app.terminate()
         app.launch()
         app.buttons["remote-settings"].tap()
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, expected)
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, original)
+        tapNativeSwitch(toggle, expect: original == "0" ? "0" : "1")
     }
 
     func testInlineTypingKeepsTheTrackpadAndRequiresExplicitSend() {
