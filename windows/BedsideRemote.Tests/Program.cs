@@ -11,6 +11,26 @@ void Reject(Action action, string message)
     try { action(); } catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidDataException) { passed++; return; }
     throw new Exception("Accepted invalid input: " + message);
 }
+var stableOwner = new WindowOwner(1, 23, 45);
+var activeContext = ForegroundContext.Sample(() => true, () => stableOwner, p => p == 45);
+Check(activeContext == new ForegroundContext(1, "spotify"), "Stable identified foreground owner maps to the fixed app ID");
+Check(JsonSerializer.Serialize(ForegroundContext.Unknown, Protocol.Json) == """{"version":1,"foregroundAppId":null}""", "Unknown discloses no foreground metadata");
+Check(ForegroundContext.Sample(() => false, () => throw new Exception(), _ => throw new Exception()) == ForegroundContext.Unknown, "Locked/disconnected console is never sampled");
+Check(ForegroundContext.Sample(() => true, () => default, _ => throw new Exception()) == ForegroundContext.Unknown, "Missing foreground never queries a process");
+foreach (var changed in new[] { new WindowOwner(2, 23, 45), new WindowOwner(1, 24, 45), new WindowOwner(1, 23, 46), default })
+{
+    var firstSample = true;
+    WindowOwner Capture() { if (!firstSample) return changed; firstSample = false; return stableOwner; }
+    Check(ForegroundContext.Sample(() => true, Capture, _ => true) == ForegroundContext.Unknown, "Switching HWND/thread/PID or losing focus invalidates the sample");
+}
+var desktopChecks = 0;
+Check(ForegroundContext.Sample(() => ++desktopChecks == 1, () => stableOwner, _ => true) == ForegroundContext.Unknown, "Locking mid-sample invalidates the result");
+Check(ForegroundContext.Sample(() => true, () => stableOwner, _ => false) == ForegroundContext.Unknown, "Unsupported foreground is not inferred from the last active player");
+Check(ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, ForegroundContext.SpotifyApplication), "Exact Store identity is recognized");
+Check(!ForegroundContext.IsSpotify(null, ForegroundContext.SpotifyApplication) &&
+    !ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, "Spotify.exe") &&
+    !ForegroundContext.IsSpotify("other", ForegroundContext.SpotifyApplication) &&
+    !ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, ForegroundContext.SpotifyApplication + "2"), "AUMID alone, image names and near-matches are not trusted");
 Command Parse(string action, string payload, long sequence = 1, string? id = null) => Protocol.ParseCommand(Encoding.UTF8.GetBytes($$"""{"version":1,"type":"command","id":"{{id ?? Guid.NewGuid().ToString()}}","sequence":{{sequence}},"action":"{{action}}","payload":{{payload}}} """));
 using (var corpus = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "youtube-url-cases.json"))))
     foreach (var sample in corpus.RootElement.EnumerateArray())

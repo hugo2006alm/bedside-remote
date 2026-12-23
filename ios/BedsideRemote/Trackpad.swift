@@ -5,6 +5,7 @@ struct Trackpad: UIViewRepresentable {
     let enabled: Bool
     let supportsDrag: Bool
     let sensitivity: Double
+    let invertVerticalScroll: Bool
     let haptics: Bool
     let deviceID: String?
     let send: (String, [String: Any]) -> Void
@@ -20,6 +21,7 @@ struct Trackpad: UIViewRepresentable {
         surface.isUserInteractionEnabled = enabled
         surface.supportsDrag = supportsDrag
         surface.sensitivity = sensitivity
+        surface.invertVerticalScroll = invertVerticalScroll
         surface.haptics = haptics
     }
 
@@ -31,6 +33,9 @@ struct Trackpad: UIViewRepresentable {
         var send: (String, [String: Any]) -> Void = { _, _ in }
         var supportsDrag = false
         var sensitivity = 1.5
+        var invertVerticalScroll = false {
+            didSet { if invertVerticalScroll != oldValue { wheel = TrackpadWheel() } }
+        }
         var haptics = false
         var deviceID: String?
         private var touchesInContact = Set<UITouch>()
@@ -41,7 +46,7 @@ struct Trackpad: UIViewRepresentable {
         private var maximumFingers = 0
         private var moved = false
         private var dragging = false
-        private var wheelRemainder = 0.0
+        private var wheel = TrackpadWheel()
         private var keepAlive: Task<Void, Never>?
 
         init() {
@@ -91,7 +96,7 @@ struct Trackpad: UIViewRepresentable {
                 firstTouchTime = touches.first?.timestamp ?? 0
                 maximumFingers = 0
                 moved = false
-                wheelRemainder = 0
+                wheel = TrackpadWheel()
             }
             maximumFingers = max(maximumFingers, touchesInContact.count)
             if maximumFingers > 1 {
@@ -129,10 +134,8 @@ struct Trackpad: UIViewRepresentable {
                     send("input.pointer", movement)
                 }
             } else if touchesInContact.count == 2 {
-                wheelRemainder -= dy * sensitivity * 5
-                let delta = Int(wheelRemainder)
-                wheelRemainder -= Double(delta)
-                if delta != 0 { send("input.scroll", ["delta": min(1200, max(-1200, delta))]) }
+                let delta = wheel.take(dy, sensitivity: sensitivity, inverted: invertVerticalScroll)
+                if delta != 0 { send("input.scroll", ["delta": delta]) }
             }
         }
 

@@ -71,6 +71,12 @@ class SecureStore(context: Context) {
             preferences.edit().putBoolean("haptics", value).apply()
         }
 
+    var invertVerticalScroll: Boolean
+        get() = preferences.getBoolean("invertVerticalScroll", false)
+        set(value) {
+            preferences.edit().putBoolean("invertVerticalScroll", value).apply()
+        }
+
     var reducedMotion: Boolean
         get() = preferences.getBoolean("reducedMotion", false)
         set(value) {

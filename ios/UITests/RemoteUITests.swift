@@ -1,6 +1,58 @@
 import XCTest
 
 final class RemoteUITests: XCTestCase {
+    func testInvertScrollChoiceSurvivesRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "idle"]
+        app.launch()
+        app.buttons["remote-settings"].tap()
+        let toggle = app.switches["invert-vertical-scroll"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let original = toggle.value as? String
+        XCTAssertTrue(original == "0" || original == "1")
+        toggle.tap()
+        let expected = original == "0" ? "1" : "0"
+        XCTAssertEqual(toggle.value as? String, expected)
+        app.terminate()
+        app.launch()
+        app.buttons["remote-settings"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, expected)
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, original)
+    }
+
+    func testInlineTypingKeepsTheTrackpadAndRequiresExplicitSend() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "touch-bar-idle", "--capture-input"]
+        app.launch()
+        app.buttons["plate-keyboard"].tap()
+        let field = app.descendants(matching: .any)["plate-draft"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("hello")
+        let pad = app.descendants(matching: .any)["Computer trackpad"].firstMatch
+        XCTAssertTrue(pad.isHittable)
+        XCTAssertGreaterThanOrEqual(pad.frame.height, 85)
+        pad.tap()
+        XCTAssertTrue(app.buttons["plate-send"].isEnabled)
+        app.buttons["plate-send"].tap()
+        XCTAssertFalse(app.buttons["plate-send"].isEnabled)
+        XCTAssertTrue(pad.isHittable)
+        app.buttons["plate-keyboard"].tap()
+        XCTAssertFalse(field.exists)
+    }
+
+    func testUnpairedRemoteCannotOpenTheComposer() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-state", "disconnected"]
+        app.launch()
+        let keyboard = app.buttons["plate-keyboard"]
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.isEnabled)
+        XCTAssertFalse(app.descendants(matching: .any)["plate-draft"].firstMatch.exists)
+    }
+
     func testMultipleAvailableComputersRequireAChoice() {
         let app = XCUIApplication()
         app.launchArguments = ["--preview-state", "computer-choice"]

@@ -34,8 +34,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -54,6 +56,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 data class RemoteActions(
+    val focusVisible: (Boolean) -> Unit = {},
     val key: (String) -> Unit = {},
     val stroke: (String, List<String>) -> Unit = { _, _ -> },
     val navigate: (String) -> Unit = key,
@@ -63,7 +66,7 @@ data class RemoteActions(
     val media: (String) -> Unit = {},
     val browser: (String, Double?) -> Unit = { _, _ -> },
     val session: (String) -> Unit = {},
-    val text: (String) -> Unit = {},
+    val textForComputer: (String, String) -> String? = { _, _ -> null },
     val pointer: (Float, Float) -> Unit = { _, _ -> },
     val click: (Boolean) -> Unit = {},
     val scroll: (Int) -> Unit = {},
@@ -78,6 +81,7 @@ data class RemoteActions(
     val pair: (String, String, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
     val cancelPairing: () -> Unit = {},
     val haptics: (Boolean) -> Unit = {},
+    val invertVerticalScroll: (Boolean) -> Unit = {},
     val reducedMotion: (Boolean) -> Unit = {},
     val lightTheme: (Boolean) -> Unit = {},
     val sensitivity: (Float) -> Unit = {},
@@ -86,22 +90,24 @@ data class RemoteActions(
 
 @Composable
 fun BedsideApp(state: AppState, model: RemoteViewModel) {
+    val device = state.selectedId
     val actions =
-        remember(model) {
+        remember(model, device) {
             RemoteActions(
+                focusVisible = model::setFocusVisible,
                 key = model::key,
                 stroke = model::stroke,
                 navigate = model::navigate,
                 desktopNavigate = model::desktopNavigate,
                 launchApp = model::launchApp,
-                drag = model::drag,
+                drag = { phase, dx, dy -> model.drag(device, phase, dx, dy) },
                 media = model::media,
                 browser = model::browser,
                 session = model::session,
-                text = model::text,
-                pointer = model::pointer,
-                click = model::click,
-                scroll = model::scroll,
+                textForComputer = model::textForComputer,
+                pointer = { dx, dy -> model.pointer(device, dx, dy) },
+                click = { right -> model.click(device, right) },
+                scroll = { delta -> model.scroll(device, delta) },
                 enqueue = model::enqueue,
                 queue = model::queue,
                 remove = model::remove,
@@ -116,6 +122,7 @@ fun BedsideApp(state: AppState, model: RemoteViewModel) {
                 pair = model::pair,
                 cancelPairing = model::cancelPairing,
                 haptics = model::haptics,
+                invertVerticalScroll = model::invertVerticalScroll,
                 reducedMotion = model::reducedMotion,
                 lightTheme = model::lightTheme,
                 sensitivity = model::sensitivity,
@@ -185,12 +192,29 @@ fun RemoteContent(
         }
     }
     LaunchedEffect(Unit) { if (!BuildConfig.DEBUG) checkUpdate(false) }
+    val guidePrefs = LocalContext.current.getSharedPreferences("bedside-guide", 0)
+    var guideSeen by
+        remember(guidePrefs) { mutableStateOf(guidePrefs.getBoolean("seen-v1", false)) }
+    var guide by rememberSaveable { mutableStateOf(false) }
+    var returnToSettings by rememberSaveable { mutableStateOf(false) }
     var shareVisible by remember(state.sharedUrl) { mutableStateOf(state.sharedUrl != null) }
     val chooseComputer =
         state.computers.size > 1 &&
             ((state.reachableIds != null && state.selectedId == null) ||
                 state.status == ConnectionStatus.RECONNECTING ||
                 state.status == ConnectionStatus.REVOKED)
+    val showFocus =
+        screen == Screen.REMOTE &&
+            !keyboard &&
+            !settings &&
+            !guide &&
+            !shareVisible &&
+            release == null &&
+            androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    androidx.lifecycle.compose.LifecycleResumeEffect(actions.focusVisible, showFocus) {
+        actions.focusVisible(showFocus)
+        onPauseOrDispose { actions.focusVisible(false) }
+    }
     LaunchedEffect(chooseComputer) {
         if (chooseComputer && screen == Screen.REMOTE) screen = Screen.DEVICES
     }
@@ -217,7 +241,11 @@ fun RemoteContent(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Bedside Remote",
+                        if (
+                            showFocus && state.connected && state.foregroundApp == DeskFocus.SPOTIFY
+                        )
+                            "Spotify in focus"
+                        else "Bedside Remote",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -237,6 +265,11 @@ fun RemoteContent(
                             else MaterialTheme.colorScheme.outline,
                         modifier = Modifier.size(12.dp),
                     )
+                }
+                if (!guideSeen && state.computers.isEmpty() && !state.connected) {
+                    IconButton(onClick = { guide = true }) {
+                        Icon(Icons.Rounded.HelpOutline, "Try the remote")
+                    }
                 }
                 IconButton(onClick = { settings = true }) { Icon(Icons.Rounded.Tune, "Settings") }
             }
@@ -322,9 +355,23 @@ fun RemoteContent(
             checkingUpdate,
             updateStatus,
             checkUpdate = { updatesScope.launch { checkUpdate(true) } },
+            onPractice = {
+                settings = false
+                returnToSettings = true
+                guide = true
+            },
             onDismiss = { settings = false },
         )
-    if (state.sharedUrl != null && shareVisible) {
+    if (guide) {
+        PracticeGuide {
+            guidePrefs.edit().putBoolean("seen-v1", true).apply()
+            guideSeen = true
+            guide = false
+            settings = returnToSettings
+            returnToSettings = false
+        }
+    }
+    if (state.sharedUrl != null && shareVisible && !guide) {
         VideoDialog(
             state.sharedUrl,
             state.connected,
@@ -355,17 +402,49 @@ private fun statusLabel(status: ConnectionStatus) =
 private fun RemoteScreen(state: AppState, actions: RemoteActions, onKeyboard: () -> Unit) {
     var secondary by rememberSaveable { mutableStateOf(false) }
     var appsVisible by rememberSaveable { mutableStateOf(false) }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    val device = state.selectedId
+    var editing by remember(device, state.connected) { mutableStateOf(false) }
+    var draft by remember(device) { mutableStateOf(PlateDraft()) }
+    LaunchedEffect(state.acceptedTextId) { draft = draft.accepted(state.acceptedTextId) }
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         val compactHeight = maxHeight < 490.dp || LocalDensity.current.fontScale >= 1.5f
         var playbackVisible by rememberSaveable { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().padding(vertical = 6.dp)) {
-            Trackpad(state, actions, Modifier.weight(1f))
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                Trackpad(state, actions, Modifier.fillMaxSize())
+                IconButton(
+                    onClick = { editing = !editing },
+                    enabled = state.connected && device != null,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Keyboard,
+                        if (editing) "Hide text input" else "Type on computer",
+                        tint = if (state.connected) Color(0xFFEACD94) else Color(0xFF98958F),
+                    )
+                }
+            }
+            if (editing && state.connected && device != null) {
+                ContactComposer(
+                    draft,
+                    state.selected?.name,
+                    state.textPending,
+                    { draft = draft.edit(it) },
+                ) {
+                    if (draft.valid && !state.textPending) {
+                        draft = draft.submitted(actions.textForComputer(device, draft.text))
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 Control(
-                    Icons.Rounded.Keyboard,
+                    Icons.Rounded.Dialpad,
                     "Open keyboard",
                     state.connected,
-                    onClick = onKeyboard,
+                    onClick = {
+                        editing = false
+                        onKeyboard()
+                    },
                 )
                 Control(Icons.AutoMirrored.Rounded.ArrowBack, "Back / Escape", state.connected) {
                     actions.key("escape")
@@ -857,33 +936,37 @@ private fun timeLabel(seconds: Double): String {
 
 @Composable
 private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier) {
-    var dragHeld by remember { mutableStateOf(false) }
-    val currentActions by rememberUpdatedState(actions)
-    LaunchedEffect(dragHeld, state.connected) {
+    var dragHeld by remember(state.selectedId) { mutableStateOf(false) }
+    // Keep the original target through the final release, even during recomposition.
+    LaunchedEffect(dragHeld, state.connected, state.selectedId) {
         if (dragHeld && state.connected)
             while (true) {
                 kotlinx.coroutines.delay(500)
-                currentActions.drag("move", 0f, 0f)
+                actions.drag("move", 0f, 0f)
             }
     }
     Box(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(19.dp))
-            .background(Color(0xFF14292E))
+            .background(Color(0xFF20201F))
             .drawBehind {
-                val center = Offset(size.width * .78f, size.height * .38f)
-                val disc = minOf(size.width * 1.1f, size.height * 1.33f)
-                val ink = Color(0xFFD7EC9E)
-                repeat(18) { i ->
-                    drawCircle(
-                        ink.copy(alpha = if (i % 5 == 0) .27f else .11f),
-                        disc * (.12f + i * .018f),
-                        center,
-                        style = Stroke(1.dp.toPx()),
-                    )
+                val center = Offset(size.width * .63f, size.height * .52f)
+                val disc = maxOf(size.width, size.height) * .84f
+                val metal = if (state.connected) Color(0xFFEACD94) else Color(0xFFDEDBD3)
+                rotate(-23f, center) {
+                    for (index in 1..40) {
+                        val x = disc * index / 40f
+                        val y = x * .63f
+                        drawOval(
+                            metal.copy(alpha = if (index % 5 == 0) .24f else .12f),
+                            topLeft = Offset(center.x - x, center.y - y),
+                            size = Size(2 * x, 2 * y),
+                            style = Stroke(.65.dp.toPx()),
+                        )
+                    }
                 }
-                drawCircle(ink, 3.dp.toPx(), center)
+                drawCircle(metal, 3.dp.toPx(), center)
             }
             .semantics {
                 contentDescription =
@@ -917,9 +1000,11 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
                     )
             }
             .pointerInput(
+                state.selectedId,
                 state.connected,
                 state.sensitivity,
                 state.catalog.controls,
+                state.invertVerticalScroll,
                 state.dragRejected,
             ) {
                 if (!state.connected) return@pointerInput
@@ -928,14 +1013,15 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
                         viewConfiguration.touchSlop,
                         viewConfiguration.doubleTapTimeoutMillis,
                         viewConfiguration.longPressTimeoutMillis,
-                        "drag" in state.catalog.controls,
+                        invertVerticalScroll = state.invertVerticalScroll,
+                        dragSupported = "drag" in state.catalog.controls,
                     ) { action ->
                         when (action) {
-                            is TrackpadAction.Move -> currentActions.pointer(action.dx, action.dy)
-                            is TrackpadAction.Scroll -> currentActions.scroll(action.delta)
-                            is TrackpadAction.Click -> currentActions.click(action.right)
+                            is TrackpadAction.Move -> actions.pointer(action.dx, action.dy)
+                            is TrackpadAction.Scroll -> actions.scroll(action.delta)
+                            is TrackpadAction.Click -> actions.click(action.right)
                             is TrackpadAction.Drag ->
-                                currentActions.drag(action.phase, action.dx, action.dy)
+                                actions.drag(action.phase, action.dx, action.dy)
                         }
                     }
                 try {
@@ -979,7 +1065,7 @@ private fun Trackpad(state: AppState, actions: RemoteActions, modifier: Modifier
             Text(
                 if (state.connected) "Slide to move · Tap to click" else "Pair a computer to start",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFD7EC9E),
+                color = Color(0xFFEACD94),
             )
         }
     }
@@ -1587,6 +1673,7 @@ private fun SettingsDialog(
     checkingUpdate: Boolean,
     updateStatus: String?,
     checkUpdate: () -> Unit,
+    onPractice: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1599,6 +1686,7 @@ private fun SettingsDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                TextButton(onClick = onPractice) { Text("Practice the controls") }
                 SettingToggle(
                     "Haptic feedback",
                     "Subtle touch feedback; off by default",
@@ -1616,6 +1704,13 @@ private fun SettingsDialog(
                     "Midnight appearance is the default",
                     state.lightTheme,
                     actions.lightTheme,
+                )
+                SettingToggle(
+                    "Invert vertical scroll",
+                    if (state.invertVerticalScroll) "Two fingers down scrolls down."
+                    else "Two fingers down scrolls up.",
+                    state.invertVerticalScroll,
+                    actions.invertVerticalScroll,
                 )
                 Text("Pointer sensitivity", style = MaterialTheme.typography.titleSmall)
                 Slider(
