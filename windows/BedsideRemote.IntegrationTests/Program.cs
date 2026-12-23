@@ -12,6 +12,55 @@ using BedsideRemote.Agent;
 using BedsideRemote.Core;
 using Microsoft.Win32;
 
+// Opt-in local diagnostic. This branch is never invoked by CI or the normal
+// integration test harness. It does not start the agent, read its storage,
+// access track metadata, transmit anything or issue media commands.
+if (args is ["--observe-spotify-only"])
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
+    {
+        Console.WriteLine(JsonSerializer.Serialize(new SpotifyNativeProbeEvidence("unsupportedWindows"), Protocol.Json));
+        return;
+    }
+    Console.WriteLine("Read-only evidence: manually focus the approved Spotify Store demo in the next five seconds.");
+    var completed = new TaskCompletionSource<SpotifyNativeProbeEvidence>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var observer = new Thread(() =>
+    {
+        var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+        dispatcher.BeginInvoke(new Action(async () =>
+        {
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                await Task.Delay(TimeSpan.FromSeconds(5), deadline.Token);
+                if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
+                {
+                    completed.TrySetResult(new("unsupportedWindows"));
+                    return;
+                }
+                SpotifyNativeProbeEvidence result;
+                using (var source = WindowsSpotifySource.TryCreate())
+                    result = source is WindowsSpotifySource native
+                        ? await native.ProbeReadOnlyAsync(deadline.Token) : new("hooksUnavailable");
+                completed.TrySetResult(result);
+            }
+            catch (Exception) { completed.TrySetResult(new("observationUnavailable")); }
+            finally { dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background); }
+        }));
+        System.Windows.Threading.Dispatcher.Run();
+    });
+    observer.IsBackground = true;
+    observer.SetApartmentState(ApartmentState.STA);
+    observer.Start();
+    SpotifyNativeProbeEvidence evidence;
+    try { evidence = await completed.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
+    catch (TimeoutException) { evidence = new("observationTimedOut"); }
+    observer.Join(TimeSpan.FromSeconds(1));
+    Console.WriteLine(JsonSerializer.Serialize(evidence, Protocol.Json));
+    return;
+}
+
 if (args is ["--wait-browser-handshake", var path] && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
 {
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(110));
@@ -30,6 +79,7 @@ if (args is ["--wait-browser-handshake", var path] && Environment.GetEnvironment
 
 var checks = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); checks++; }
+Check(!BedsideRemote.Agent.Program.SpotifyNativeValidationEnabled, "Ordinary integration and distribution builds cannot enable the Spotify native validation source.");
 var sha = $"sha256:{new string('a', 64)}";
 using (var updates = JsonDocument.Parse(JsonSerializer.Serialize(new object[]
 {
@@ -270,6 +320,8 @@ try
     using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, cert, _, _) => cert != null && CryptographicOperations.FixedTimeEquals(SHA256.HashData(cert.RawData), pin) };
     using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://127.0.0.1:{port}") };
     var health = await http.GetFromJsonAsync<JsonElement>("/health", token);
+    using (var unpairedSpotify = await http.GetAsync("/spotify/target/v1", token))
+        Check(unpairedSpotify.StatusCode == HttpStatusCode.Unauthorized, "Spotify evidence requires authentication even when native validation is disabled.");
     using (var unpairedBrowser = await http.GetAsync("/browser/target/v1", token)) Check(unpairedBrowser.StatusCode == HttpStatusCode.Unauthorized, "Browser target requires authentication.");
     using (var unpairedApps = await http.GetAsync("/apps", token)) Check(unpairedApps.StatusCode == HttpStatusCode.Unauthorized, "Installed media apps are not exposed before authentication.");
     using (var anonymous = await http.GetAsync("/context/v1", token))
@@ -312,6 +364,7 @@ try
         var catalog = await appResponse.Content.ReadFromJsonAsync<JsonElement>(token);
         Check(appResponse.IsSuccessStatusCode && catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "drag") && catalog.GetProperty("apps").EnumerateArray().Any(item => item.GetProperty("appId").GetString() == "youtube"), "Authenticated app catalog exposes fixed identities and optional controls without changing state snapshots.");
         Check(catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "keyStudio"), "Extended keys are advertised by the authenticated companion.");
+        Check(!catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "targetedSpotifyV1"), "Normal catalog does not advertise an unvalidated dedicated Spotify target.");
         try { engine.Apps.Launch("powershell.exe"); throw new Exception("Arbitrary app was launched."); }
         catch (InvalidOperationException) { checks++; }
     }
@@ -321,6 +374,28 @@ try
         using var targetResponse = await http.SendAsync(targetRequest, token);
         var target = await targetResponse.Content.ReadFromJsonAsync<JsonElement>(token);
         Check(targetResponse.IsSuccessStatusCode && targetResponse.Headers.CacheControl?.NoStore == true && target.GetProperty("target").ValueKind == JsonValueKind.Null, "Authenticated no-store browser target is null without a routed extension.");
+    }
+    using (var noSpotifyRequest = new HttpRequestMessage(HttpMethod.Get, "/spotify/target/v1"))
+    {
+        noSpotifyRequest.Headers.Authorization = new("Bearer", credential);
+        using var noSpotifyResponse = await http.SendAsync(noSpotifyRequest, token);
+        var target = await noSpotifyResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        Check(noSpotifyResponse.IsSuccessStatusCode && noSpotifyResponse.Headers.CacheControl?.NoStore == true &&
+            target.EnumerateObject().Count() == 2 && target.GetProperty("version").GetInt32() == 1 &&
+            target.GetProperty("target").ValueKind == JsonValueKind.Null,
+            "Paired normal builds expose no Spotify playback metadata or route.");
+    }
+    using (var noSpotifySocket = await ConnectSocket(credential))
+    {
+        await Read(noSpotifySocket);
+        var unavailableId = Guid.NewGuid().ToString();
+        await SendCommand(noSpotifySocket, unavailableId, 1, "spotify.commandFor", new
+        {
+            routeId = "11111111-2222-4333-8444-555555555555",
+            command = "playPause"
+        });
+        Check(!(await Ack(noSpotifySocket, unavailableId)).GetProperty("ok").GetBoolean() && injectedInputs == 0,
+            "An unvalidated dedicated command is rejected without falling back to desktop input.");
     }
     checks += await GuardedRoutes.RunAsync(new Storage(Path.Combine(root, "guarded-routes")), token);
     Check(credential.Length == 44 && server.Devices.Length == 1, "Per-device credentials issued.");

@@ -25,7 +25,9 @@ public static class Program
         try
         {
             var storage = new Storage(); var settings = storage.Read<Settings>("settings.json") ?? new();
-            var engine = new Engine(storage); var server = new RemoteServer(storage, engine);
+            var engine = new Engine(storage);
+            using var spotify = CreateSpotifyValidationSource();
+            var server = new RemoteServer(storage, engine, spotify == null ? null : new SpotifyTargetBroker(spotify));
             using var certificate = storage.Certificate();
             var fingerprint = Convert.ToHexString(SHA256.HashData(certificate.RawData));
             using var cancellation = new CancellationTokenSource();
@@ -68,6 +70,26 @@ public static class Program
         }
         finally { mutex.ReleaseMutex(); }
     }
+    // A validated production adapter requires independent native evidence. Ordinary
+    // Release and Debug builds neither create the native hook nor advertise Spotify.
+    internal static bool SpotifyNativeValidationEnabled
+    {
+        get
+        {
+#if BEDSIDE_SPOTIFY_NATIVE_VALIDATION
+            // A directly injected compile constant alone cannot activate a
+            // normal BedsideRemote assembly; the compiled QA identity must match.
+            return typeof(Program).Assembly.GetName().Name == "BedsideRemote.SpotifyNativeValidation";
+#else
+            return false;
+#endif
+        }
+    }
+
+    private static ISpotifySourceLifetime? CreateSpotifyValidationSource() =>
+        SpotifyNativeValidationEnabled && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)
+            ? WindowsSpotifySource.TryCreate() : null;
+
     // The per-user installer calls this exact local command only after a new user opts in.
     // It shares the ordinary Preferences writer, never starts a second agent, and
     // refuses to overwrite an existing settings choice on upgrade.

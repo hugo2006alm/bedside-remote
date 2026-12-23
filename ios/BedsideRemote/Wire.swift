@@ -176,7 +176,7 @@ enum BrowserWireAdmission {
     }
 
     static func allowsDispatch(_ action: String, pending: Bool) -> Bool {
-        pending || !["browser.select", "browser.command", "browser.commandFor", "browser.navigate", "browser.navigateFor"].contains(action)
+        pending || !["browser.select", "browser.command", "browser.commandFor", "browser.navigate", "browser.navigateFor", "spotify.commandFor"].contains(action)
     }
 }
 

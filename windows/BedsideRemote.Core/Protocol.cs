@@ -71,6 +71,12 @@ public static partial class Protocol
                 if (guardedName == "seek") Number(p, "position", 0, double.MaxValue);
                 else if (p.TryGetProperty("position", out _)) throw new FormatException("Position only applies to seek.");
                 break;
+            case "spotify.commandFor":
+                Fields(p, "routeId", "command", "position"); RouteId(p, "routeId");
+                var spotifyName = Text(p, "command"); OneOf(spotifyName, SpotifyPlayback.Commands);
+                if (spotifyName == "seek") Number(p, "position", 0, SpotifyTimeline.MaxSeconds);
+                else if (p.TryGetProperty("position", out _)) throw new FormatException("Position only applies to seek.");
+                break;
             case "media.command": Fields(p, "command"); OneOf(Text(p, "command"), ["playPause", "next", "previous", "volumeUp", "volumeDown", "mute", "seekForward", "seekBackward"]); break;
             case "browser.command":
                 Fields(p, "command", "position"); var name = Text(p, "command"); OneOf(name, BrowserCommands);

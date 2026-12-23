@@ -1,12 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><SupportedOSPlatformVersion>7.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting><ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>BedsideRemote</AssemblyName>
     <ApplicationIcon>Assets/AppIcon.ico</ApplicationIcon>
     <Product>Bedside Remote</Product><Company>hugo2006alm</Company><Copyright>Copyright (c) 2026 hugo2006alm</Copyright>
   </PropertyGroup>
+  <!-- Distinct compiled identity as well as an explicit build symbol; never distributable. -->
+  <PropertyGroup Condition="'$(BedsideSpotifyNativeValidation)' == 'true' And '$(Configuration)' == 'Debug'">
+    <AssemblyName>BedsideRemote.SpotifyNativeValidation</AssemblyName>
+    <DefineConstants>$(DefineConstants);BEDSIDE_SPOTIFY_NATIVE_VALIDATION</DefineConstants>
+  </PropertyGroup>
+  <Import Project="SpotifyNativeValidation.targets" />
   <ItemGroup>
     <Resource Include="Assets/AppIcon.ico" />
     <Resource Include="../../android/app/src/main/res/font/dm_sans.ttf" Link="Fonts/dm_sans.ttf" />

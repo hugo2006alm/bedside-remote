@@ -129,6 +129,277 @@ Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState)).GetProperty("tab
 Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("routeId").ValueKind == JsonValueKind.Null, "Unknown route explicit null");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal))), "Routed state requires route field");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("browser.routedState", "browser.state", StringComparison.Ordinal))), "Legacy state shape unchanged");
+// Redacted, explicit local diagnostic output is not the LAN playback envelope.
+var nativeEvidence = JsonSerializer.SerializeToElement(new SpotifyNativeProbeEvidence("advertisedOnly", true, true, true, true,
+    true, false, true, false), Protocol.Json);
+Check(nativeEvidence.EnumerateObject().Select(field => field.Name).ToHashSet().SetEquals([
+    "status", "exactForeground", "managerAvailable", "uniqueExactSession", "stableProjection",
+    "advertisesPlayPause", "advertisesPrevious", "advertisesNext", "advertisesSeek"]),
+    "Read-only native diagnostic contains exactly a status and eight Boolean fields, no private metadata or identifiers.");
+Check(nativeEvidence.GetProperty("status").GetString() == "advertisedOnly" &&
+    nativeEvidence.EnumerateObject().Where(field => field.Name != "status").All(field => field.Value.ValueKind is JsonValueKind.True or JsonValueKind.False),
+    "Native probe offers only fixed categorical evidence and capability booleans.");
+var unavailableEvidence = new SpotifyNativeProbeEvidence("unverifiedForeground");
+Check(!unavailableEvidence.ExactForeground && !unavailableEvidence.ManagerAvailable && !unavailableEvidence.UniqueExactSession &&
+    !unavailableEvidence.StableProjection && !unavailableEvidence.AdvertisesPlayPause && !unavailableEvidence.AdvertisesPrevious &&
+    !unavailableEvidence.AdvertisesNext && !unavailableEvidence.AdvertisesSeek, "Unavailable diagnostic evidence never invents capability.");
+// Native admission fence: cancellation, late completion and unknown initiation
+// must never permit another native operation or an actionable foreground sample.
+var nativeFence = new SpotifyNativeOperationFence();
+var nativeAdmissions = 0;
+using (var alreadyCancelled = new CancellationTokenSource())
+{
+    alreadyCancelled.Cancel();
+    try
+    {
+        await nativeFence.DispatchAsync(() => { nativeAdmissions++; return Task.FromResult(true); }, alreadyCancelled.Token);
+        throw new Exception("Pre-admission cancellation was accepted.");
+    }
+    catch (OperationCanceledException) { Check(nativeAdmissions == 0 && nativeFence.Ready, "Pre-admission cancellation cannot dispatch or unnecessarily quarantine."); }
+}
+Check(!await nativeFence.DispatchAsync(() => null, default) && nativeFence.Ready, "No native operation admitted leaves the source usable.");
+var exactOperation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+using (var callerDeadline = new CancellationTokenSource())
+{
+    var waiting = nativeFence.DispatchAsync(() => { nativeAdmissions++; return exactOperation.Task; }, callerDeadline.Token);
+    Check(!nativeFence.Ready && nativeAdmissions == 1, "An admitted native task immediately fences sampling.");
+    Check(!await nativeFence.DispatchAsync(() => { nativeAdmissions++; return Task.FromResult(true); }, default) && nativeAdmissions == 1,
+        "An exclusive native task prevents competing invocation.");
+    callerDeadline.Cancel();
+    try { await waiting; throw new Exception("Cancelled caller still awaited indefinitely."); }
+    catch (OperationCanceledException) { Check(!nativeFence.Ready && !exactOperation.Task.IsCompleted, "Caller timeout does not cancel or retire the actual native operation."); }
+    Check(!await nativeFence.DispatchAsync(() => { nativeAdmissions++; return Task.FromResult(true); }, default) && nativeAdmissions == 1,
+        "No subsequent invocation while the exact timed-out operation remains pending.");
+    exactOperation.SetResult(false);
+    Check(nativeFence.Ready && await nativeFence.DispatchAsync(() => { nativeAdmissions++; return Task.FromResult(true); }, default) &&
+        nativeAdmissions == 2, "Late observed settlement permits a new action without retrying the old one.");
+}
+var lateFault = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+using (var callerDeadline = new CancellationTokenSource())
+{
+    var waiting = nativeFence.DispatchAsync(() => lateFault.Task, callerDeadline.Token);
+    callerDeadline.Cancel();
+    try { await waiting; throw new Exception("Cancelled caller continued waiting."); }
+    catch (OperationCanceledException) { Check(!nativeFence.Ready, "A cancelled waiting caller still holds the exact native fence."); }
+    lateFault.SetException(new InvalidOperationException("Synthetic settled native operation failure"));
+    Check(nativeFence.Ready, "Observed late fault completes the exact-operation quarantine, without a retry.");
+}
+var uncertainFence = new SpotifyNativeOperationFence();
+try
+{
+    await uncertainFence.DispatchAsync(() => throw new InvalidOperationException("Synthetic admission failure before task returned"), default);
+    throw new Exception("Unknown native admission was accepted.");
+}
+catch (InvalidOperationException) { Check(!uncertainFence.Ready, "An exception during admission without an observable task quarantines the source."); }
+Check(!await uncertainFence.DispatchAsync(() => { nativeAdmissions++; return Task.FromResult(true); }, default) && nativeAdmissions == 2,
+    "Unknown admission never silently clears or permits another invocation.");
+var admissionEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var releaseAdmission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var exclusiveFence = new SpotifyNativeOperationFence();
+var reservedAdmission = Task.Run(() => exclusiveFence.DispatchAsync(() =>
+{
+    admissionEntered.TrySetResult();
+    releaseAdmission.Task.GetAwaiter().GetResult();
+    return Task.FromResult(true);
+}, default));
+try
+{
+    await admissionEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(!exclusiveFence.Ready && !await exclusiveFence.DispatchAsync(() => { nativeAdmissions++; return Task.FromResult(true); }, default) &&
+        nativeAdmissions == 2, "Even synchronous native admission is mutually exclusive before its task is returned.");
+}
+finally { releaseAdmission.TrySetResult(); }
+Check(await reservedAdmission && exclusiveFence.Ready, "Observed synchronous admission and completed task release the fence.");
+// Targeted Spotify: fixed Store identity and exact per-device lease; never the current
+// global media session, application display name, path or browser selection.
+var spotifyA = new SpotifySessionCandidate(ForegroundContext.SpotifyApplication, new object());
+var spotifyB = new SpotifySessionCandidate(ForegroundContext.SpotifyApplication, new object());
+var otherPlayer = new SpotifySessionCandidate("OtherPlayer", new object());
+Check(SpotifyObservation.UniqueStoreSession([otherPlayer, spotifyA]) == spotifyA, "Unique exact Store source");
+Check(SpotifyObservation.UniqueStoreSession([spotifyA, spotifyB]) == null, "Duplicate same AUMID is ambiguous");
+Check(SpotifyObservation.UniqueStoreSession([new("Spotify.exe", new object()), new(ForegroundContext.SpotifyApplication + "2", new object())]) == null, "Win32/near-match cannot authorize Spotify");
+Check(ForegroundContext.SpotifyOwner(() => true, () => stableOwner, _ => true) == stableOwner, "Local owner ticket");
+var track = new SpotifyPlayback("Track", "Artist", false, ["previous", "playPause", "next", "seek"], new(10, 60, 2, 55));
+var observed = new SpotifyObservation(new(stableOwner, 1), 2, 3, spotifyA, track);
+Check(observed.Valid && track.Admits("seek", 30) && !track.Admits("seek", 56) && !track.Admits("seek", 1), "Actual current seek range");
+Check(!track.Admits("volumeUp", null) && !track.Admits("playPause", 0), "No global keys or irrelevant position");
+Check(!new SpotifyTimeline(double.NaN, 60, 0, 60).Valid && !new SpotifyTimeline(1, double.PositiveInfinity, 0, 60).Valid, "Invalid timeline fails closed");
+Check(!new SpotifyTimeline(1, 60, -1, 60).Valid && !new SpotifyTimeline(1, 60, 20, 10).Valid, "Seek range bounded");
+Check(!((track with { Capabilities = ["seek"], Timeline = null }).Valid), "Seek requires valid timeline");
+Check(!((track with { Capabilities = ["next", "next"] }).Valid), "Duplicate capability forbidden");
+Check(SpotifyPlayback.Clean("line" + (char)10 + new string('x', 200)).Length == 128 && !SpotifyPlayback.Clean("a" + (char)13 + "b").Contains((char)13), "Bounded metadata");
+Check(Parse("spotify.commandFor", JsonSerializer.Serialize(new { routeId, command = "seek", position = 30.0 })).Action == "spotify.commandFor", "Exact Spotify command envelope");
+Reject(() => Parse("spotify.commandFor", JsonSerializer.Serialize(new { routeId, command = "volumeUp" })), "Global volume not Spotify target");
+Reject(() => Parse("spotify.commandFor", JsonSerializer.Serialize(new { routeId, command = "seek", position = 604801 })), "Huge position rejected");
+Reject(() => Parse("spotify.commandFor", JsonSerializer.Serialize(new { routeId, command = "previous", position = 2 })), "Non-seek position rejected");
+Reject(() => Parse("spotify.commandFor", JsonSerializer.Serialize(new { routeId, command = "playPause", appId = "other" })), "No arbitrary target selection");
+Reject(() => Parse("spotify.commandFor", JsonSerializer.Serialize(new { routeId = "bad", command = "next" })), "Canonical route UUID required");
+
+var spotifyClock = new SpotifyTestClock();
+var spotifySource = new FakeSpotifySource { Observation = observed };
+var spotifyBroker = new SpotifyTargetBroker(spotifySource, spotifyClock);
+bool SpotifyAllowed() => true;
+var aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+var bTarget = (await spotifyBroker.ReadAsync("B", SpotifyAllowed, default)).Target!;
+Check(aTarget.RouteId != bTarget.RouteId && (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target?.RouteId == aTarget.RouteId, "Per-paired-device stable lease");
+Check(!await spotifyBroker.ExecuteAsync("B", aTarget.RouteId, "next", null, SpotifyAllowed, default), "Cross-device lease rejected");
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "seek", 59, SpotifyAllowed, default), "Range checked before dispatch");
+var wireSpotify = JsonSerializer.Serialize(new SpotifyTargetEnvelope(1, aTarget), Protocol.Json);
+Check(!wireSpotify.Contains(ForegroundContext.SpotifyApplication) && !wireSpotify.Contains("owner", StringComparison.OrdinalIgnoreCase) && !wireSpotify.Contains("generation", StringComparison.OrdinalIgnoreCase), "Only bounded route/playback on wire");
+using (var document = JsonDocument.Parse(wireSpotify))
+{
+    var envelope = document.RootElement;
+    var target = envelope.GetProperty("target");
+    var playback = target.GetProperty("playback");
+    var timeline = playback.GetProperty("timeline");
+    Check(envelope.EnumerateObject().Select(x => x.Name).ToHashSet().SetEquals(["version", "target"])
+        && target.EnumerateObject().Select(x => x.Name).ToHashSet().SetEquals(["routeId", "playback"])
+        && playback.EnumerateObject().Select(x => x.Name).ToHashSet().SetEquals(["title", "artist", "paused", "capabilities", "timeline"])
+        && timeline.EnumerateObject().Select(x => x.Name).ToHashSet().SetEquals(["position", "duration", "min", "max"]),
+        "Server serialization is exact for both strict mobile decoders, with no validation or internal identity fields");
+    var noTimeline = JsonSerializer.SerializeToElement(new SpotifyTargetEnvelope(1, aTarget with
+    {
+        Playback = track with { Capabilities = ["playPause"], Timeline = null }
+    }), Protocol.Json);
+    Check(noTimeline.GetProperty("target").GetProperty("playback").GetProperty("timeline").ValueKind == JsonValueKind.Null
+        && JsonSerializer.SerializeToElement(SpotifyTargetEnvelope.Unavailable, Protocol.Json).GetProperty("target").ValueKind == JsonValueKind.Null,
+        "Nullable fields remain explicit in strict wire envelope");
+}
+
+Check(await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default) && spotifySource.Dispatched.Single().Session.Identity == spotifyA.Identity, "Command reaches retained exact session once");
+Check(!await spotifyBroker.ExecuteAsync("B", bTarget.RouteId, "previous", null, SpotifyAllowed, default), "All old leases consumed by admitted command");
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { Focus = new(stableOwner, 4) };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default), "A→B→A foreground generation invalidates same HWND");
+spotifySource.Observation = observed;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { Session = spotifyB };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default), "Replacement object with same AUMID rejected");
+spotifySource.Observation = observed;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { SessionsGeneration = 9 };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default), "New session enumeration generation invalidates lease");
+spotifySource.Observation = observed;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { MediaGeneration = 9 };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "seek", 30, SpotifyAllowed, default), "Same track metadata but new media revision rejects old seek");
+spotifySource.Observation = observed;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { Playback = track with { Capabilities = ["playPause"] } };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "playPause", null, SpotifyAllowed, default), "Changed capability shape rejects stale rendered ticket even for remaining action");
+spotifySource.Observation = observed;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { Playback = track with { Paused = true } };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "playPause", null, SpotifyAllowed, default), "Pause state transition retires old toggle");
+spotifySource.Observation = observed;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.Observation = observed with { Playback = track with { Timeline = new(20, 60, 2, 55) } };
+Check((await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target?.RouteId == aTarget.RouteId, "Actual position progress does not replace route");
+spotifyClock.Advance(TimeSpan.FromSeconds(3));
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default), "Expired route cannot execute");
+spotifySource.Observation = null;
+Check((await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target == null, "Unavailable target no dedicated controls");
+spotifySource.Observation = observed;
+Check((await spotifyBroker.ReadAsync("A", () => false, default)).Target == null, "Revoked peer cannot read metadata");
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+var allowed = true;
+spotifySource.OnCapture = () => { allowed = false; return Task.FromResult<SpotifyObservation?>(observed); };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, () => allowed, default), "Revocation during native capture prevents dispatch");
+spotifySource.OnCapture = null;
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+spotifySource.OnCapture = () => { spotifyClock.Advance(TimeSpan.FromSeconds(3)); return Task.FromResult<SpotifyObservation?>(observed); };
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default), "Slow native revalidation expires before invocation");
+spotifySource.OnCapture = null;
+var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+spotifySource.OnDispatch = (_, _, _, _, _) => { entered.SetResult(true); return held.Task; };
+aTarget = (await spotifyBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+var inFlight = spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default);
+await entered.Task;
+Check(!await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "previous", null, SpotifyAllowed, default), "Competing command not queued");
+Check((await spotifyBroker.ReadAsync("B", SpotifyAllowed, default)).Target == null, "Busy observation never fabricates a fresh route");
+held.SetResult(false);
+Check(!await inFlight && !await spotifyBroker.ExecuteAsync("A", aTarget.RouteId, "next", null, SpotifyAllowed, default), "Failed dispatched request consumes old ticket without retry");
+spotifySource.OnDispatch = null;
+Check(spotifySource.Dispatched.Count == 2, "All rejected branches produced no native dispatch");
+// Independent adversarial reproductions: final native admission freshness and
+// globally observed absence/invalidity retire every peer's pre-loss lease.
+{
+    var gateClock = new SpotifyTestClock();
+    var gateSource = new FakeSpotifySource { Observation = observed };
+    var gateBroker = new SpotifyTargetBroker(gateSource, gateClock);
+    var ticket = (await gateBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    gateClock.Advance(TimeSpan.FromMilliseconds(2900));
+    gateSource.BeforeNativeAdmission = () => gateClock.Advance(TimeSpan.FromMilliseconds(200));
+    Check(!await gateBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default) &&
+        gateSource.Dispatched.Count == 0, "Original lease expires at the final native admission despite a successful earlier capture.");
+    gateSource.BeforeNativeAdmission = null;
+    ticket = (await gateBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    gateClock.Advance(TimeSpan.FromMilliseconds(2900));
+    var nativeAdmission = false;
+    gateSource.BeforeNativeAdmission = () => nativeAdmission = true;
+    bool SlowAuthorization()
+    {
+        if (nativeAdmission) gateClock.Advance(TimeSpan.FromMilliseconds(100));
+        return true;
+    }
+    Check(!await gateBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SlowAuthorization, default) &&
+        gateSource.Dispatched.Count == 0, "Lease deadline is checked again after the final authorization predicate returns.");
+    var authorizationCalls = 0;
+    bool SlowReadAuthorization()
+    {
+        if (++authorizationCalls == 2) gateClock.Advance(TimeSpan.FromSeconds(3));
+        return true;
+    }
+    Check((await gateBroker.ReadAsync("A", SlowReadAuthorization, default)).Target == null,
+        "Expired sample is not returned when the final read authorization consumes its entire freshness interval.");
+}
+{
+    var globalClock = new SpotifyTestClock();
+    var globalSource = new FakeSpotifySource { Observation = observed };
+    var globalBroker = new SpotifyTargetBroker(globalSource, globalClock);
+    var ticket = (await globalBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    globalSource.Observation = null;
+    Check((await globalBroker.ReadAsync("B", SpotifyAllowed, default)).Target == null, "Another peer observes global absence.");
+    globalSource.Observation = observed;
+    Check(!await globalBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default) &&
+        globalSource.Dispatched.Count == 0, "Global observed absence retires A's lease even if the exact observation later reappears.");
+    var renewed = (await globalBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    Check(renewed.RouteId != ticket.RouteId, "Recovered target requires a new route across all peers.");
+    ticket = renewed;
+    globalSource.Observation = observed with { Playback = track with { Capabilities = [] } };
+    Check((await globalBroker.ReadAsync("B", SpotifyAllowed, default)).Target == null, "Globally invalid observation unavailable.");
+    globalSource.Observation = observed;
+    Check(!await globalBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default), "Invalid global observation retires other peers.");
+    ticket = (await globalBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    globalSource.OnCapture = () => Task.FromException<SpotifyObservation?>(new TimeoutException("Synthetic observation timeout"));
+    Check((await globalBroker.ReadAsync("B", SpotifyAllowed, default)).Target == null, "Global observation fault returned unavailable.");
+    globalSource.OnCapture = null;
+    Check(!await globalBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default), "Faulted global observation retires other peers.");
+    ticket = (await globalBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    using var cancelledObservation = new CancellationTokenSource();
+    globalSource.OnCapture = () => { cancelledObservation.Cancel(); return Task.FromResult<SpotifyObservation?>(observed); };
+    try
+    {
+        await globalBroker.ReadAsync("B", SpotifyAllowed, cancelledObservation.Token);
+        throw new Exception("Cancelled global observation succeeded.");
+    }
+    catch (OperationCanceledException) { }
+    globalSource.OnCapture = null;
+    Check(!await globalBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default), "Cancelled global observation retires previously observed routes.");
+    ticket = (await globalBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    var another = (await globalBroker.ReadAsync("B", SpotifyAllowed, default)).Target!;
+    globalSource.Observation = null;
+    Check(!await globalBroker.ExecuteAsync("B", another.RouteId, "next", null, SpotifyAllowed, default), "Native command revalidation observes global target loss.");
+    globalSource.Observation = observed;
+    Check(!await globalBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default) && globalSource.Dispatched.Count == 0,
+        "Global target loss on a different peer's command retires all prior routes.");
+    // Authorization-only failures before sampling do not claim a global loss.
+    ticket = (await globalBroker.ReadAsync("A", SpotifyAllowed, default)).Target!;
+    Check((await globalBroker.ReadAsync("B", () => false, default)).Target == null &&
+        await globalBroker.ExecuteAsync("A", ticket.RouteId, "next", null, SpotifyAllowed, default), "Unauthorized unsampled requests do not invalidate another authorized peer.");
+}
+
 Console.WriteLine($"PASS: {passed} Windows core checks. No desktop input was injected.");
 
 sealed class TestClock : TimeProvider
@@ -136,4 +407,30 @@ sealed class TestClock : TimeProvider
     private DateTimeOffset now = DateTimeOffset.Parse("2026-01-01T00:00:00Z", global::System.Globalization.CultureInfo.InvariantCulture);
     public override DateTimeOffset GetUtcNow() => now;
     public void Advance(TimeSpan duration) => now += duration;
+}
+
+sealed class SpotifyTestClock : TimeProvider
+{
+    private long ticks;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => ticks;
+    public void Advance(TimeSpan span) => ticks += span.Ticks;
+}
+
+sealed class FakeSpotifySource : ISpotifyTargetSource
+{
+    public SpotifyObservation? Observation { get; set; }
+    public Func<Task<SpotifyObservation?>>? OnCapture { get; set; }
+    public Func<SpotifyObservation, string, double?, Func<bool>, CancellationToken, Task<bool>>? OnDispatch { get; set; }
+    public Action? BeforeNativeAdmission { get; set; }
+    public List<SpotifyObservation> Dispatched { get; } = [];
+    public Task<SpotifyObservation?> CaptureAsync(CancellationToken token) => OnCapture?.Invoke() ?? Task.FromResult(Observation);
+    public Task<bool> DispatchAsync(SpotifyObservation observation, string command, double? position,
+        Func<bool> stillAuthorized, CancellationToken token)
+    {
+        BeforeNativeAdmission?.Invoke();
+        if (!stillAuthorized() || token.IsCancellationRequested) return Task.FromResult(false);
+        Dispatched.Add(observation);
+        return OnDispatch?.Invoke(observation, command, position, stillAuthorized, token) ?? Task.FromResult(true);
+    }
 }

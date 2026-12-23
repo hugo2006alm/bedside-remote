@@ -20,6 +20,23 @@ The first observer deliberately recognizes only the exact Spotify Store package 
 
 iOS and Android read only while a paired socket has delivered state and the remote surface is visible/active. Both pin the selected PC, bound responses to 4 KiB and three seconds, discard late results, pause on authorization/legacy errors, and back off after temporary failures. The optional Spotify indicator never selects a player or emits a command.
 
+
+### Guarded Spotify target (optional)
+
+Only the explicit Debug validation agent may advertise `targetedSpotifyV1` in authenticated `GET /apps` when its guarded Windows adapter exists. Normal builds do not advertise this route; their authenticated target response remains null and dedicated commands fail closed. This is **protocol availability, not evidence that a Spotify player is controllable**. Legacy agents/clients keep their prior behavior. A visible paired client uses pinned HTTPS `GET /spotify/target/v1` with its bearer credential. Response is non-cacheable, bounded to 4096 bytes, and exact:
+
+```json
+{"version":1,"target":{"routeId":"12345678-1234-1234-1234-123456789abc","playback":{"title":"Example","artist":"Example","paused":true,"capabilities":["playPause","previous","next","seek"],"timeline":{"position":20,"duration":100,"min":10,"max":90}}}}
+```
+
+Unknown/ambiguous/inaccessible/stale targets return `{"version":1,"target":null}`. `timeline` can be null even when transport is available. The only possible capabilities are the distinct strings `playPause`, `previous`, `next`, `seek`; seek requires a finite, positive, coherent duration and allowed range (seconds, at most seven days). The optional title/artist are bounded to 128 UTF-16 units and no control characters; unavailable metadata is empty. No artwork, account credentials, process/session identifiers, playback history, window titles, executable paths, or raw WinRT objects are returned. The adapter does not poll unrelated media sessions for metadata.
+
+The WSS command is `spotify.commandFor` with payload `{"routeId":"<canonical opaque UUID>","command":"playPause"}` (or `previous`, `next`, or `seek` with exactly one numeric `position` in the current allowed range). The route is device-specific, observes at most a three-second monotonic lifetime from sampling, and is invalidated on a different foreground owner, session identity, media generation or control shape. Re-sampling the same exact observation may renew it; an admitted command consumes all existing leases before dispatch. The Windows adapter corroborates its retained session, current capability, and authorization immediately before dispatch. Wrong app/device, stale route, unavailable capability, malformed payload, invalid range, revocation, contention or rejection never falls through to `media.command`, browser commands, desktop keyboard, or a different media session. Requests are not queued or replayed. An already admitted OS operation may finish after timeout; check playback manually before retrying.
+
+Mobile observations are scoped to a visible, connected remote, not background polling or modal browsing. Local render tokens bind route, selected computer and local revision; focus following never sends commands. Holding input or a playback gesture freezes the surface, and manual selection pins it until the user chooses to follow again. Expired and unknown samples remove actionable controls, not select an arbitrary replacement player. The existing Windows-system volume and global media controls remain separate and explicit.
+
+See [adapter limitations and acceptance](../docs/spotify-routing.md).
+
 ### PC Key Studio
 
 An agent advertising `keyStudio` accepts one physical PC key plus zero to four **distinct** modifiers (`ctrl`, `alt`, `shift`, `win`). A complete down/up sequence is delivered in one Windows input batch, with modifiers released in reverse order. No persistent key latch, macro, numeric keycode, arbitrary command string or key repeat is accepted. A phone clears its local modifier selection after one action and never resends a stroke across sessions. A partial batch releases only presses that were actually inserted. A physically held modifier or primary key rejects the stroke; secure-attention and workstation-lock shortcuts are not supported. The agent continues to run unelevated.
