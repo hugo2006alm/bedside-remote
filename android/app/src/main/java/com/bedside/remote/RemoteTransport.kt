@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
@@ -48,6 +49,7 @@ class RemoteTransport(
     private val onResult: (String, String, Boolean) -> Unit = { _, _, _ -> },
     private val onCatalog: ((AgentCatalog) -> Unit)? = null,
     onFocus: ((ForegroundHint?) -> Unit)? = null,
+    private val onBrowser: ((BrowserControlState) -> Unit)? = null,
 ) {
     private val focus =
         onFocus?.let { publish ->
@@ -65,6 +67,216 @@ class RemoteTransport(
         focus?.visibility(visible)
     }
 
+    private enum class BrowserMode {
+        UNKNOWN,
+        LEGACY,
+        GUARDED,
+    }
+
+    private var browserMode = BrowserMode.UNKNOWN
+    private var browserState = BrowserControlState()
+    private var browserVisible = false
+    private var browserPoll: Job? = null
+    private var browserExpiry: Job? = null
+    private var browserRevision = 0L
+    private var freshUntil = 0L
+    private var selectedSession: String? = null
+    private var selectedPlayback: Playback? = null
+    private var selectingBrowser = false
+    private var expectedBrowserSelection: String? = null
+
+    @Synchronized
+    fun setBrowserVisible(visible: Boolean) {
+        if (browserVisible == visible) return
+        browserVisible = visible
+        if (!visible) stopBrowser() else refreshBrowser()
+    }
+
+    private fun publishBrowser(state: BrowserControlState) {
+        browserState = state
+        onBrowser?.invoke(state)
+    }
+
+    private fun clearBrowser() {
+        browserExpiry?.cancel()
+        freshUntil = 0
+        publishBrowser(BrowserControlState(guarded = browserMode == BrowserMode.GUARDED))
+    }
+
+    private fun stopBrowser() {
+        ++browserRevision
+        browserPoll?.cancel()
+        browserPoll = null
+        clearBrowser()
+    }
+
+    private fun resetBrowser() {
+        browserMode = BrowserMode.UNKNOWN
+        selectedSession = null
+        selectedPlayback = null
+        selectingBrowser = false
+        expectedBrowserSelection = null
+        stopBrowser()
+    }
+
+    private fun refreshBrowser() {
+        if (!connected || !browserVisible || selectingBrowser) return
+        val selected = selectedSession ?: return clearBrowser()
+        if (expectedBrowserSelection != null && expectedBrowserSelection != selected)
+            return clearBrowser()
+        expectedBrowserSelection = null
+        if (browserMode == BrowserMode.LEGACY) {
+            val session = selected
+            val old = browserState.binding
+            val binding =
+                if (old?.sessionId == session && old.routeId == null) old
+                else BrowserBinding(UUID.randomUUID().toString(), session, null)
+            publishBrowser(BrowserControlState(binding = binding, playback = selectedPlayback))
+            return
+        }
+        if (browserMode != BrowserMode.GUARDED || browserPoll != null) return
+        val http = client ?: return
+        val target = computer ?: return
+        val connection = generation
+        val revision = browserRevision
+        browserPoll =
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                while (true) {
+                    val sampledAt = System.nanoTime()
+                    val response = readBrowserTarget(http, target)
+                    synchronized(this@RemoteTransport) {
+                        if (
+                            generation != connection ||
+                                browserRevision != revision ||
+                                !connected ||
+                                !browserVisible ||
+                                selectingBrowser
+                        )
+                            return@launch
+                        if (
+                            response == null ||
+                                !response.matches(selectedSession, selectedPlayback) ||
+                                System.nanoTime() - sampledAt >= 3_000_000_000L
+                        ) {
+                            clearBrowser()
+                        } else {
+                            val old = browserState.binding
+                            val binding =
+                                if (
+                                    old?.sessionId == response.sessionId &&
+                                        old.routeId == response.routeId
+                                )
+                                    old
+                                else
+                                    BrowserBinding(
+                                        UUID.randomUUID().toString(),
+                                        response.sessionId,
+                                        response.routeId,
+                                    )
+                            freshUntil = sampledAt + 3_000_000_000L
+                            publishBrowser(BrowserControlState(true, binding, response.playback))
+                            browserExpiry?.cancel()
+                            browserExpiry =
+                                scope.launch {
+                                    delay(
+                                        ((freshUntil - System.nanoTime()) / 1_000_000L + 1)
+                                            .coerceAtLeast(1L)
+                                    )
+                                    synchronized(this@RemoteTransport) {
+                                        if (
+                                            generation == connection &&
+                                                browserRevision == revision &&
+                                                browserState.binding == binding &&
+                                                System.nanoTime() >= freshUntil
+                                        )
+                                            clearBrowser()
+                                    }
+                                }
+                        }
+                    }
+                    delay(1000)
+                }
+            }
+        browserPoll?.start()
+    }
+
+    private fun validBrowser(binding: BrowserBinding): Boolean =
+        connected &&
+            browserVisible &&
+            !selectingBrowser &&
+            browserState.binding == binding &&
+            selectedSession == binding.sessionId &&
+            if (browserMode == BrowserMode.GUARDED)
+                binding.routeId != null && System.nanoTime() < freshUntil
+            else browserMode == BrowserMode.LEGACY && binding.routeId == null
+
+    @Synchronized
+    fun sendBrowser(
+        binding: BrowserBinding?,
+        command: String,
+        position: Double?,
+        navigation: Boolean = false,
+    ) {
+        if (binding == null || !validBrowser(binding)) return
+        if (!navigation && command !in (browserState.playback?.capabilities ?: emptyList())) return
+        val fields =
+            mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+                (if (navigation) "key" else "command") to
+                    kotlinx.serialization.json.JsonPrimitive(command)
+            )
+        if (position != null)
+            fields["position"] = kotlinx.serialization.json.JsonPrimitive(position)
+        val route = binding.routeId
+        if (route != null) {
+            fields["sessionId"] = kotlinx.serialization.json.JsonPrimitive(binding.sessionId)
+            fields["routeId"] = kotlinx.serialization.json.JsonPrimitive(route)
+        }
+        val action =
+            (if (navigation) "browser.navigate" else "browser.command") +
+                if (route != null) "For" else ""
+        send(action, JsonObject(fields), browserBinding = binding)
+    }
+
+    private suspend fun readBrowserTarget(
+        http: OkHttpClient,
+        target: PairedComputer,
+    ): BrowserTarget? = suspendCancellableCoroutine { continuation ->
+        val call =
+            http.newCall(
+                Request.Builder()
+                    .url(LocalEndpoint.baseUrl(target.host, target.port) + "/browser/target/v1")
+                    .header("Authorization", "Bearer ${target.token}")
+                    .header("Cache-Control", "no-store")
+                    .build()
+            )
+        call.timeout().timeout(3, TimeUnit.SECONDS)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result =
+                        try {
+                            response.use {
+                                if (it.code != 200) null
+                                else {
+                                    val source = it.body.source()
+                                    if (source.request(4097)) null
+                                    else decodeBrowserTarget(it.code, source.readUtf8())
+                                }
+                            }
+                        } catch (_: IOException) {
+                            null
+                        }
+                    continuation.resume(result)
+                }
+            }
+        )
+    }
+
     private var socket: WebSocket? = null
     private var client: OkHttpClient? = null
     private var retry: Job? = null
@@ -74,7 +286,11 @@ class RemoteTransport(
     private var failures = 0
     private var connected = false
 
-    private data class PendingCommand(val timeout: Job, val action: String)
+    private data class PendingCommand(
+        val timeout: Job,
+        val action: String,
+        val browser: BrowserBinding? = null,
+    )
 
     private val pending = mutableMapOf<String, PendingCommand>()
 
@@ -315,6 +531,7 @@ class RemoteTransport(
     private fun open() {
         val target = computer ?: return
         val current = ++generation
+        resetBrowser()
         onStatus(if (failures == 0) ConnectionStatus.CONNECTING else ConnectionStatus.RECONNECTING)
         try {
             val base = LocalEndpoint.baseUrl(target.host, target.port)
@@ -337,7 +554,8 @@ class RemoteTransport(
                                 connected = true
                                 failures = 0
                                 onStatus(ConnectionStatus.CONNECTED)
-                                if (onCatalog != null) loadCatalog(http, target, current)
+                                if (onCatalog != null || onBrowser != null)
+                                    loadCatalog(http, target, current)
                             }
 
                         override fun onMessage(webSocket: WebSocket, text: String) =
@@ -356,10 +574,24 @@ class RemoteTransport(
                                         }
                                         when (envelope["type"]?.jsonPrimitive?.content) {
                                             "state" -> {
-                                                onState(
+                                                val state =
                                                     WireJson.decodeFromString<RemoteState>(text)
                                                         .validate()
+                                                if (
+                                                    selectedSession != state.activeSessionId ||
+                                                        selectedPlayback?.tabId !=
+                                                            state.playback?.tabId ||
+                                                        selectedPlayback?.platform !=
+                                                            state.playback?.platform ||
+                                                        (browserMode == BrowserMode.LEGACY &&
+                                                            selectedPlayback?.videoId !=
+                                                                state.playback?.videoId)
                                                 )
+                                                    stopBrowser()
+                                                selectedSession = state.activeSessionId
+                                                selectedPlayback = state.playback
+                                                onState(state)
+                                                refreshBrowser()
                                                 if (connected)
                                                     focus?.attach { readFocus(http, target) }
                                             }
@@ -371,6 +603,15 @@ class RemoteTransport(
                                                         it.timeout.cancel()
                                                     }
                                                 if (accepted != null) {
+                                                    if (accepted.action == "browser.select") {
+                                                        selectingBrowser = false
+                                                        refreshBrowser()
+                                                    }
+                                                    if (
+                                                        accepted.browser != null &&
+                                                            !validBrowser(accepted.browser)
+                                                    )
+                                                        return@synchronized
                                                     if (!ack.ok)
                                                         onError(
                                                             ack.error?.take(300)
@@ -441,18 +682,33 @@ class RemoteTransport(
 
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
+                        if (it.code == 404) {
+                            synchronized(this@RemoteTransport) {
+                                if (generation == current && connected) {
+                                    browserMode = BrowserMode.LEGACY
+                                    refreshBrowser()
+                                }
+                            }
+                            return
+                        }
                         val catalog =
                             runCatching {
                                     require(it.isSuccessful)
                                     val source = it.body?.source() ?: error("Empty app catalog")
                                     source.request(65537)
                                     require(source.buffer.size <= 65536)
-                                    WireJson.decodeFromString<AgentCatalog>(source.readUtf8())
-                                        .validate()
+                                    decodeAgentCatalog(it.code, source.readUtf8())
                                 }
                                 .getOrNull() ?: return
                         synchronized(this@RemoteTransport) {
-                            if (generation == current && connected) onCatalog?.invoke(catalog)
+                            if (generation == current && connected) {
+                                browserMode =
+                                    if ("guardedBrowserV1" in catalog.controls) BrowserMode.GUARDED
+                                    else BrowserMode.LEGACY
+                                onCatalog?.invoke(catalog)
+                                clearBrowser()
+                                refreshBrowser()
+                            }
                         }
                     }
                 }
@@ -464,6 +720,7 @@ class RemoteTransport(
     private fun lost(current: Long, revoked: Boolean, terminal: Boolean = false) {
         if (current != generation) return
         focus?.reset()
+        resetBrowser()
         connected = false
         pending.forEach { (id, item) ->
             item.timeout.cancel()
@@ -493,7 +750,50 @@ class RemoteTransport(
     }
 
     @Synchronized
-    fun send(action: String, payload: JsonObject, expectedDeviceId: String? = null): String? {
+    fun send(
+        action: String,
+        payload: JsonObject,
+        expectedDeviceId: String? = null,
+        browserBinding: BrowserBinding? = null,
+    ): String? {
+        // The Windows agent implements these two media commands via the
+        // selected browser, not a desktop key. New clients must use their
+        // captured browser binding and explicit absolute seek instead.
+        if (isRawBrowserRelativeSeek(action, (payload["command"] as? JsonPrimitive)?.content))
+            return null
+        if (
+            action in
+                setOf(
+                    "browser.command",
+                    "browser.commandFor",
+                    "browser.navigate",
+                    "browser.navigateFor",
+                )
+        ) {
+            if (browserBinding == null || !validBrowser(browserBinding)) return null
+            val route = browserBinding.routeId
+            if (route != null) {
+                if (
+                    !action.endsWith("For") ||
+                        payload["routeId"]?.jsonPrimitive?.content != route ||
+                        payload["sessionId"]?.jsonPrimitive?.content != browserBinding.sessionId
+                )
+                    return null
+            } else if (action.endsWith("For")) return null
+            if (
+                action.startsWith("browser.command") &&
+                    payload["command"]?.jsonPrimitive?.content !in
+                        (browserState.playback?.capabilities ?: emptyList())
+            )
+                return null
+            if (
+                action.startsWith("browser.navigate") &&
+                    payload["key"]?.jsonPrimitive?.content !in
+                        setOf("up", "down", "left", "right", "enter", "escape")
+            )
+                return null
+        }
+        if (action == "browser.select" && selectingBrowser) return null
         // Check the expected target under the same lock as the socket write.
         if (expectedDeviceId != null && expectedDeviceId != computer?.deviceId) return null
         if (!connected) {
@@ -511,6 +811,11 @@ class RemoteTransport(
             onError("Command could not be sent. Try again after reconnecting.")
             return null
         }
+        if (action == "browser.select") {
+            selectingBrowser = true
+            expectedBrowserSelection = payload["sessionId"]?.jsonPrimitive?.content
+            stopBrowser()
+        }
         val timeout =
             scope.launch {
                 delay(
@@ -525,6 +830,12 @@ class RemoteTransport(
                 )
                 synchronized(this@RemoteTransport) {
                     pending.remove(id)?.let { expired ->
+                        if (expired.action == "browser.select") {
+                            selectingBrowser = false
+                            refreshBrowser()
+                        }
+                        if (expired.browser != null && !validBrowser(expired.browser))
+                            return@synchronized
                         onResult(id, expired.action, false)
                         onError(
                             "Computer did not acknowledge the action. Check its state before retrying."
@@ -532,7 +843,7 @@ class RemoteTransport(
                     }
                 }
             }
-        pending[id] = PendingCommand(timeout, action)
+        pending[id] = PendingCommand(timeout, action, browserBinding)
         return id
     }
 
@@ -540,6 +851,7 @@ class RemoteTransport(
     fun disconnect() {
         ++generation
         focus?.reset()
+        resetBrowser()
         computer = null
         connected = false
         retry?.cancel()

@@ -399,8 +399,13 @@ class RemoteAccessibilityTest {
                     AppState(
                         status = ConnectionStatus.CONNECTED,
                         remote = RemoteState(extensionConnected = true, playback = playback),
+                        browserControl =
+                            BrowserControlState(
+                                binding = BrowserBinding("test", "session", null),
+                                playback = playback,
+                            ),
                     ),
-                    RemoteActions(browser = { command, _ -> action = command }),
+                    RemoteActions(browser = { _, command, _ -> action = command }),
                 )
             }
         }
@@ -434,8 +439,10 @@ class RemoteAccessibilityTest {
                     AppState(
                         status = ConnectionStatus.CONNECTED,
                         remote = RemoteState(activeSessionId = "browser:1"),
+                        browserControl =
+                            BrowserControlState(binding = BrowserBinding("test", "browser:1", null)),
                     ),
-                    RemoteActions(key = { key = it }, navigate = { navigation = it }),
+                    RemoteActions(key = { key = it }, navigate = { _, value -> navigation = value }),
                 )
             }
         }

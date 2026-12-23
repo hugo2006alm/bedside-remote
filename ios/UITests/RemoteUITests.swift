@@ -132,19 +132,22 @@ final class RemoteUITests: XCTestCase {
         XCTAssertFalse(app.buttons["touch-bar-playPause"].isEnabled)
     }
 
-    func testTouchBarSendsWindowsSeekWithoutBrowserAndKeepsNavigation() {
+    func testTouchBarKeepsWindowsMediaAndNavigationButNoUnboundSeek() {
         let app = XCUIApplication()
         app.launchArguments = ["--preview-state", "touch-bar-idle", "--capture-input"]
         app.launch()
-        let seek = app.buttons["touch-bar-seekForward"]
-        XCTAssertTrue(seek.waitForExistence(timeout: 10))
-        XCTAssertTrue(seek.isHittable)
-        seek.tap()
-        XCTAssertTrue(app.staticTexts["Action received: media.command/seekForward"].waitForExistence(timeout: 5))
+        let play = app.buttons["touch-bar-playPause"]
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        XCTAssertTrue(play.isHittable)
+        XCTAssertFalse(app.buttons["touch-bar-seekForward"].exists)
+        XCTAssertFalse(app.buttons["touch-bar-seekBackward"].exists)
+        play.tap()
+        XCTAssertTrue(app.staticTexts["Action received: media.command/playPause"].waitForExistence(timeout: 5))
         app.buttons["Dismiss notice"].tap()
         app.buttons["open-touch-bar"].tap()
         XCTAssertTrue(app.navigationBars["Touch Bar"].exists)
-        XCTAssertTrue(app.buttons["Seek back"].exists)
+        XCTAssertFalse(app.buttons["Seek back"].exists)
+        XCTAssertFalse(app.buttons["Seek forward"].exists)
         let navigation = app.buttons["nav-input.navigate-up"]
         if !navigation.isHittable { app.scrollViews["touch-bar-controls"].swipeUp() }
         XCTAssertTrue(navigation.isHittable)
@@ -157,17 +160,21 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Action received: input.navigate/up"].waitForExistence(timeout: 5))
     }
 
-    func testWindowsSeekStaysAvailableWithAnActiveBrowserWithoutSeek() {
+    func testBrowserWithoutSeekDoesNotOfferUnboundSeekAndKeepsNavigation() {
         let app = XCUIApplication()
         app.launchArguments = ["--preview-state", "netflix-no-browser-seek", "--capture-input"]
         app.launch()
-        let seek = app.buttons["touch-bar-seekBackward"]
-        XCTAssertTrue(seek.waitForExistence(timeout: 10))
-        XCTAssertTrue(seek.isHittable)
-        seek.tap()
-        XCTAssertTrue(app.staticTexts["Action received: media.command/seekBackward"].waitForExistence(timeout: 5))
-        app.buttons["Dismiss notice"].tap()
+        let play = app.buttons["touch-bar-playPause"]
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["touch-bar-seekBackward"].exists)
+        XCTAssertFalse(app.buttons["touch-bar-seekForward"].exists)
+        XCTAssertFalse(app.buttons["Back ten seconds"].exists)
+        XCTAssertFalse(app.buttons["Forward ten seconds"].exists)
+        let timeline = app.sliders["Playback position"]
+        if timeline.exists { XCTAssertFalse(timeline.isEnabled) }
         app.buttons["open-touch-bar"].tap()
+        XCTAssertFalse(app.buttons["Seek back"].exists)
+        XCTAssertFalse(app.buttons["Seek forward"].exists)
         let browserNavigation = app.buttons["nav-browser.navigate-left"]
         for _ in 0..<4 where !browserNavigation.isHittable { app.scrollViews["touch-bar-controls"].swipeUp() }
         XCTAssertTrue(browserNavigation.isHittable)
