@@ -47,7 +47,14 @@ Netflix now keeps the working nearby playing seek path and routes
 larger or paused seeks through the watch player's visible timeline
 (public DOM controls only). It waits for the selected video to reach the
 requested time, preserves pause state, and rejects unavailable controls,
-media errors, and replaced players without retrying a submitted jump.
+media errors, and replaced players or media sources without retrying a
+submitted jump. Except for an already-satisfied sub-quarter-second target,
+position confirmation also requires observed movement towards the target
+beyond ordinary playback. This prevents a nearby no-op from passing the
+position tolerance, without requiring an exact unquantized timeline value. Coarse playing-clock
+samples alone are not jumps, and a failed submitted seek restores pause
+only on the unchanged source. A requested end-of-video landing may
+legitimately stop playing without being treated as an action failure.
 The Netflix seek response has a bounded 12-second transport budget,
 including up to eight seconds to confirm a long seek; ordinary commands
 keep their existing timeout. State publication cannot block the confirmed
@@ -56,7 +63,12 @@ seek acknowledgement.
 Regression fixtures cover far jumps in both playback states, the native
 range and custom timeline, controls initially hidden, an unrelated volume
 slider, short seeks, playback state preservation, unavailable timelines,
-route changes and a stalled state relay. These are synthetic browser
+route or source changes, small forward/backward jumps and quantized
+positions, incremental media samples, no-op timelines and ordinary playback
+drift at different playback rates and clock sampling granularities, pause
+restoration on failure, source replacement without accidental pause, an
+explicit end-of-video target, and a stalled
+state relay. These are synthetic browser
 tests, not confirmation of the live Netflix timeline implementation.
 Re-test an arbitrary forward and backward jump while playing and paused
 in the real Edge Store app after the updated companion is installed.

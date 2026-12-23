@@ -68,72 +68,126 @@ export class NetflixAdapter extends DomAdapter {
     const path = this.doc.location.pathname;
     const duration = video.duration;
     const wasPaused = video.paused;
-    const delta = Math.abs(position - video.currentTime);
+    const before = video.currentTime;
+    const source = video.currentSrc;
+    const delta = Math.abs(position - before);
     const samePlayer = () => this.doc.location.pathname === path && video.isConnected &&
-      this.video() === video && Number.isFinite(video.duration) && position <= video.duration;
+      this.video() === video && video.currentSrc === source && Number.isFinite(video.duration) && position <= video.duration;
     if (delta < 0.25 && !video.seeking) return;
 
-    // Keep the already working nearby seek path for playing video. Far jumps
-    // must use the visible timeline so Netflix can manage its own buffering
-    // and resume state instead of receiving a raw currentTime assignment.
-    if (!wasPaused && delta <= 12) {
-      await super.execute('seek', position);
-    } else {
-      let bar = this.timeline(video);
-      if (!bar) {
-        const rect = video.getBoundingClientRect();
-        video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
-          bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * 0.8
-        }));
-        await confirmed(() => !samePlayer() || !!this.timeline(video), 600);
-        bar = this.timeline(video);
-      }
-      if (!samePlayer()) throw new Error('Netflix changed the selected video before seeking.');
-      if (!bar) {
-        if (delta <= 12) await super.execute('seek', position);
-        else throw new Error('Netflix timeline is unavailable. Open the playback controls and try again.');
+    // A tolerance around the target alone can falsely acknowledge small
+    // unexecuted jumps, or an ordinary playing video passing the target.
+    // Observe displacement towards the target beyond normal playback,
+    // allowing the timeline to quantize the final position.
+    const direction = Math.sign(position - before);
+    const movement = Math.min(0.25, delta / 2);
+    const started = performance.now();
+    let lastAt = started;
+    let lastTime = before;
+    let lastPaused = wasPaused;
+    let lastRate = Math.abs(video.playbackRate);
+    let ordinaryTravel = 0;
+    let observedJump = delta < 0.25;
+    let submitted = false;
+    const observeJump = (event?: Event) => {
+      const now = performance.now();
+      const elapsed = Math.max(0, now - lastAt) / 1000;
+      const rate = Math.abs(video.playbackRate);
+      const current = video.currentTime;
+      const ordinary = lastPaused && video.paused ? 0 : elapsed * Math.max(1, lastRate, rate);
+      ordinaryTravel += ordinary;
+      // A periodic sample can jump when the media engine reports its clock
+      // coarsely. Require cumulative movement above ordinary travel, or a
+      // local jump at an actual seek event, not at an ordinary playing poll.
+      if ((current - before) * direction >= ordinaryTravel + movement ||
+          (event !== undefined || lastPaused && video.paused) &&
+          (current - lastTime) * direction >= ordinary + movement) observedJump = true;
+      lastAt = now;
+      lastTime = current;
+      lastPaused = video.paused;
+      lastRate = rate;
+    };
+    video.addEventListener('seeking', observeJump);
+    video.addEventListener('seeked', observeJump);
+    try {
+      // Keep the already working nearby seek path for playing video. Far jumps
+      // must use the visible timeline so Netflix can manage its own buffering
+      // and resume state instead of receiving a raw currentTime assignment.
+      if (!wasPaused && delta <= 12) {
+        submitted = true;
+        await super.execute('seek', position);
       } else {
-        const fraction = position / duration;
-        const view = this.doc.defaultView!;
-        if (bar instanceof view.HTMLInputElement && bar.type === 'range') {
-          const min = bar.min === '' ? 0 : Number(bar.min);
-          const max = bar.max === '' ? 100 : Number(bar.max);
-          if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
-            throw new Error('Netflix timeline has an invalid range.');
-          }
-          const value = String(min + fraction * (max - min));
-          const setter = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set;
-          if (setter) setter.call(bar, value);
-          else bar.value = value;
-          bar.dispatchEvent(new view.Event('input', { bubbles: true }));
-          bar.dispatchEvent(new view.Event('change', { bubbles: true }));
+        let bar = this.timeline(video);
+        if (!bar) {
+          const rect = video.getBoundingClientRect();
+          video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
+            bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * 0.8
+          }));
+          await confirmed(() => !samePlayer() || !!this.timeline(video), 600);
+          bar = this.timeline(video);
+        }
+        if (!samePlayer()) throw new Error('Netflix changed the selected video before seeking.');
+        if (!bar) {
+          if (delta <= 12) {
+            submitted = true;
+            await super.execute('seek', position);
+          } else throw new Error('Netflix timeline is unavailable. Open the playback controls and try again.');
         } else {
-          const rect = bar.getBoundingClientRect();
-          const x = rect.left + Math.min(rect.width - 0.5, Math.max(0.5, rect.width * fraction));
-          const y = rect.top + rect.height / 2;
-          const hit = this.doc.elementFromPoint?.(x, y);
-          const target = hit && bar.contains(hit) ? hit : bar;
-          const point = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
-          target.dispatchEvent(new view.MouseEvent('mousedown', { ...point, buttons: 1 }));
-          target.dispatchEvent(new view.MouseEvent('mouseup', { ...point, buttons: 0 }));
-          target.dispatchEvent(new view.MouseEvent('click', { ...point, buttons: 0 }));
+          const fraction = position / duration;
+          const view = this.doc.defaultView!;
+          if (bar instanceof view.HTMLInputElement && bar.type === 'range') {
+            const min = bar.min === '' ? 0 : Number(bar.min);
+            const max = bar.max === '' ? 100 : Number(bar.max);
+            if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+              throw new Error('Netflix timeline has an invalid range.');
+            }
+            const value = String(min + fraction * (max - min));
+            submitted = true;
+            const setter = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(bar, value);
+            else bar.value = value;
+            bar.dispatchEvent(new view.Event('input', { bubbles: true }));
+            bar.dispatchEvent(new view.Event('change', { bubbles: true }));
+          } else {
+            const rect = bar.getBoundingClientRect();
+            const x = rect.left + Math.min(rect.width - 0.5, Math.max(0.5, rect.width * fraction));
+            const y = rect.top + rect.height / 2;
+            const hit = this.doc.elementFromPoint?.(x, y);
+            const target = hit && bar.contains(hit) ? hit : bar;
+            const point = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
+            submitted = true;
+            target.dispatchEvent(new view.MouseEvent('mousedown', { ...point, buttons: 1 }));
+            target.dispatchEvent(new view.MouseEvent('mouseup', { ...point, buttons: 0 }));
+            target.dispatchEvent(new view.MouseEvent('click', { ...point, buttons: 0 }));
+          }
         }
       }
-    }
 
-    // Do not retry a submitted seek or force playback. Wait for the selected
-    // video to reach the requested time, allowing ordinary long-seek buffering.
-    const started = Date.now();
-    const reached = await confirmed(() => {
-      if (!samePlayer() || video.error) throw new Error('Netflix changed or stopped the selected video while seeking.');
-      const elapsed = (Date.now() - started) / 1000;
-      const atTarget = video.currentTime >= position - 2 &&
-        video.currentTime <= position + 2 + (wasPaused ? 0 : elapsed);
-      if (!atTarget || video.seeking) return false;
-      if (wasPaused && !video.paused) video.pause();
-      return video.paused === wasPaused;
-    }, delta <= 12 && !wasPaused ? 2500 : 8000);
-    if (!reached) throw new Error('Netflix did not confirm the requested position. Check the timeline in the player.');
+      // Do not retry a submitted seek or force playback. Wait for the selected
+      // video to reach the requested time, allowing ordinary long-seek buffering.
+      const reached = await confirmed(() => {
+        if (!samePlayer() || video.error) throw new Error('Netflix changed or stopped the selected video while seeking.');
+        observeJump();
+        const elapsed = (performance.now() - started) / 1000;
+        const atTarget = video.currentTime >= position - 2 &&
+          video.currentTime <= position + 2 + (wasPaused ? 0 : elapsed * Math.max(1, video.playbackRate));
+        if (!observedJump || !atTarget || video.seeking) return false;
+        if (wasPaused && !video.paused) video.pause();
+        // Seeking exactly to the end can legitimately stop playback. Do not
+        // restart it or falsely time out after the requested jump succeeded.
+        return video.paused === wasPaused ||
+          !wasPaused && video.ended && position >= video.duration - 0.25;
+      }, delta <= 12 && !wasPaused ? 2500 : 8000);
+      if (!reached) throw new Error('Netflix did not confirm the requested position. Check the timeline in the player.');
+    } catch (cause) {
+      // A submitted timeline action can unexpectedly start paused playback
+      // even when the seek fails. Restore it only on the same watch source.
+      if (submitted && wasPaused && !video.paused && samePlayer()) video.pause();
+      throw cause;
+    } finally {
+      video.removeEventListener('seeking', observeJump);
+      video.removeEventListener('seeked', observeJump);
+    }
   }
 
   private audioMenu(button: HTMLElement): HTMLElement | undefined {
