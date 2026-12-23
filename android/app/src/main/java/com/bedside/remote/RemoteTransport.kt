@@ -18,6 +18,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
@@ -48,8 +49,9 @@ class RemoteTransport(
     private val onAccepted: (String) -> Unit,
     private val onResult: (String, String, Boolean) -> Unit = { _, _, _ -> },
     private val onCatalog: ((AgentCatalog) -> Unit)? = null,
-    onFocus: ((ForegroundHint?) -> Unit)? = null,
+    private val onFocus: ((ForegroundHint?) -> Unit)? = null,
     private val onBrowser: ((BrowserControlState) -> Unit)? = null,
+    private val onSpotify: ((SpotifyControlState) -> Unit)? = null,
 ) {
     private val focus =
         onFocus?.let { publish ->
@@ -63,8 +65,227 @@ class RemoteTransport(
             )
         }
 
+    private var focusVisible = false
+    private var spotifyObservationVisible = false
+    private var spotifyControlsVisible = false
+    private var spotifySupported = false
+    private var receivedState = false
+    private var spotifyState = SpotifyControlState()
+    private var spotifyPoll: Job? = null
+    private var spotifyExpiry: Job? = null
+    private var spotifyRevision = 0L
+    private var spotifyFreshUntil = 0L
+    private var spotifyDenied = false
+
+    @Synchronized
     fun setFocusVisible(visible: Boolean) {
-        focus?.visibility(visible)
+        focusVisible = visible
+        focus?.visibility(visible && !spotifySupported)
+        if (!visible) stopSpotify() else refreshSpotify()
+    }
+
+    @Synchronized
+    fun setSpotifySurface(observe: Boolean, controls: Boolean) {
+        spotifyObservationVisible = observe
+        spotifyControlsVisible = observe && controls
+        if (!observe) stopSpotify() else refreshSpotify()
+    }
+
+    private fun clearSpotify() {
+        spotifyExpiry?.cancel()
+        spotifyFreshUntil = 0L
+        spotifyState = SpotifyControlState()
+        onSpotify?.invoke(spotifyState)
+        if (spotifySupported) onFocus?.invoke(null)
+    }
+
+    private fun stopSpotify() {
+        ++spotifyRevision
+        spotifyPoll?.cancel()
+        spotifyPoll = null
+        clearSpotify()
+    }
+
+    private fun resetSpotify() {
+        stopSpotify()
+        spotifySupported = false
+        receivedState = false
+        spotifyDenied = false
+        spotifyControlsVisible = false
+        focus?.visibility(focusVisible)
+    }
+
+    private fun refreshSpotify() {
+        if (
+            !connected ||
+                !receivedState ||
+                !focusVisible ||
+                !spotifyObservationVisible ||
+                !spotifySupported ||
+                spotifyDenied ||
+                spotifyPoll != null ||
+                onSpotify == null
+        )
+            return
+        val target = computer ?: return
+        val http = client ?: return
+        val connection = generation
+        val revision = spotifyRevision
+        spotifyPoll =
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                var backoff = 2000L
+                while (true) {
+                    val sampledAt = System.nanoTime()
+                    val response = readSpotifyTarget(http, target)
+                    val wait =
+                        synchronized(this@RemoteTransport) {
+                            if (
+                                generation != connection ||
+                                    spotifyRevision != revision ||
+                                    !connected ||
+                                    !focusVisible ||
+                                    !spotifyObservationVisible ||
+                                    computer?.deviceId != target.deviceId
+                            )
+                                return@launch
+                            when (response) {
+                                is SpotifyRead.Sample -> {
+                                    val value = response.target
+                                    if (
+                                        value == null ||
+                                            System.nanoTime() - sampledAt >= 3_000_000_000L
+                                    ) {
+                                        clearSpotify()
+                                    } else {
+                                        val old = spotifyState.binding
+                                        val binding =
+                                            if (
+                                                old?.routeId == value.routeId &&
+                                                    old.deviceId == target.deviceId
+                                            )
+                                                old
+                                            else
+                                                SpotifyBinding(
+                                                    UUID.randomUUID().toString(),
+                                                    target.deviceId,
+                                                    value.routeId,
+                                                )
+                                        spotifyState = SpotifyControlState(binding, value.playback)
+                                        spotifyFreshUntil = sampledAt + 3_000_000_000L
+                                        onSpotify.invoke(spotifyState)
+                                        onFocus?.invoke(
+                                            ForegroundHint(target.deviceId, DeskFocus.SPOTIFY)
+                                        )
+                                        spotifyExpiry?.cancel()
+                                        val deadline = spotifyFreshUntil
+                                        spotifyExpiry =
+                                            scope.launch {
+                                                delay(
+                                                    ((deadline - System.nanoTime()) / 1_000_000L +
+                                                            1)
+                                                        .coerceAtLeast(1L)
+                                                )
+                                                synchronized(this@RemoteTransport) {
+                                                    if (
+                                                        generation == connection &&
+                                                            spotifyRevision == revision &&
+                                                            spotifyFreshUntil == deadline &&
+                                                            System.nanoTime() >= deadline
+                                                    )
+                                                        clearSpotify()
+                                                }
+                                            }
+                                    }
+                                    backoff = 2000L
+                                    1000L
+                                }
+                                SpotifyRead.Retry -> {
+                                    clearSpotify()
+                                    backoff.also { backoff = minOf(backoff * 2, 8000L) }
+                                }
+                                SpotifyRead.Denied -> {
+                                    clearSpotify()
+                                    spotifyDenied = true
+                                    return@launch
+                                }
+                            }
+                        }
+                    delay(wait)
+                }
+            }
+        spotifyPoll?.start()
+    }
+
+    private suspend fun readSpotifyTarget(http: OkHttpClient, target: PairedComputer): SpotifyRead =
+        suspendCancellableCoroutine { continuation ->
+            val call =
+                http.newCall(
+                    Request.Builder()
+                        .url(LocalEndpoint.baseUrl(target.host, target.port) + "/spotify/target/v1")
+                        .header("Authorization", "Bearer ${target.token}")
+                        .header("Cache-Control", "no-store")
+                        .build()
+                )
+            call.timeout().timeout(3, TimeUnit.SECONDS)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resume(SpotifyRead.Retry)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result =
+                            try {
+                                response.use {
+                                    if (it.code != 200) decodeSpotifyTarget(it.code)
+                                    else {
+                                        val source = it.body.source()
+                                        if (source.request(4097)) SpotifyRead.Retry
+                                        else decodeSpotifyTarget(it.code, source.readUtf8())
+                                    }
+                                }
+                            } catch (_: IOException) {
+                                SpotifyRead.Retry
+                            }
+                        continuation.resume(result)
+                    }
+                }
+            )
+        }
+
+    private fun validSpotify(binding: SpotifyBinding): Boolean =
+        binding.admits(
+            spotifyState.binding,
+            computer?.deviceId,
+            System.nanoTime() < spotifyFreshUntil,
+            connected &&
+                focusVisible &&
+                spotifyObservationVisible &&
+                spotifyControlsVisible &&
+                spotifySupported,
+        )
+
+    @Synchronized
+    fun sendSpotify(binding: SpotifyBinding?, command: String, position: Double?) {
+        if (
+            binding == null ||
+                !validSpotify(binding) ||
+                spotifyState.playback?.admits(command, position) != true
+        )
+            return
+        val fields =
+            mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+                "routeId" to JsonPrimitive(binding.routeId),
+                "command" to JsonPrimitive(command),
+            )
+        if (position != null) fields["position"] = JsonPrimitive(position)
+        send(
+            "spotify.commandFor",
+            JsonObject(fields),
+            expectedDeviceId = binding.deviceId,
+            spotifyBinding = binding,
+        )
     }
 
     private enum class BrowserMode {
@@ -290,6 +511,7 @@ class RemoteTransport(
         val timeout: Job,
         val action: String,
         val browser: BrowserBinding? = null,
+        val spotify: SpotifyBinding? = null,
     )
 
     private val pending = mutableMapOf<String, PendingCommand>()
@@ -532,6 +754,7 @@ class RemoteTransport(
         val target = computer ?: return
         val current = ++generation
         resetBrowser()
+        resetSpotify()
         onStatus(if (failures == 0) ConnectionStatus.CONNECTING else ConnectionStatus.RECONNECTING)
         try {
             val base = LocalEndpoint.baseUrl(target.host, target.port)
@@ -592,8 +815,12 @@ class RemoteTransport(
                                                 selectedPlayback = state.playback
                                                 onState(state)
                                                 refreshBrowser()
-                                                if (connected)
-                                                    focus?.attach { readFocus(http, target) }
+                                                if (connected) {
+                                                    receivedState = true
+                                                    if (!spotifySupported)
+                                                        focus?.attach { readFocus(http, target) }
+                                                    refreshSpotify()
+                                                }
                                             }
                                             "ack" -> {
                                                 val ack =
@@ -612,6 +839,11 @@ class RemoteTransport(
                                                             !validBrowser(accepted.browser)
                                                     )
                                                         return@synchronized
+                                                    if (accepted.spotify != null) {
+                                                        if (!validSpotify(accepted.spotify))
+                                                            return@synchronized
+                                                        clearSpotify()
+                                                    }
                                                     if (!ack.ok)
                                                         onError(
                                                             ack.error?.take(300)
@@ -705,6 +937,12 @@ class RemoteTransport(
                                 browserMode =
                                     if ("guardedBrowserV1" in catalog.controls) BrowserMode.GUARDED
                                     else BrowserMode.LEGACY
+                                spotifySupported = "targetedSpotifyV1" in catalog.controls
+                                if (spotifySupported) {
+                                    focus?.reset()
+                                    focus?.visibility(false)
+                                    refreshSpotify()
+                                } else focus?.visibility(focusVisible)
                                 onCatalog?.invoke(catalog)
                                 clearBrowser()
                                 refreshBrowser()
@@ -721,6 +959,7 @@ class RemoteTransport(
         if (current != generation) return
         focus?.reset()
         resetBrowser()
+        resetSpotify()
         connected = false
         pending.forEach { (id, item) ->
             item.timeout.cancel()
@@ -755,6 +994,7 @@ class RemoteTransport(
         payload: JsonObject,
         expectedDeviceId: String? = null,
         browserBinding: BrowserBinding? = null,
+        spotifyBinding: SpotifyBinding? = null,
     ): String? {
         // The Windows agent implements these two media commands via the
         // selected browser, not a desktop key. New clients must use their
@@ -792,6 +1032,23 @@ class RemoteTransport(
                         setOf("up", "down", "left", "right", "enter", "escape")
             )
                 return null
+        }
+        if (action == "spotify.commandFor") {
+            if (
+                spotifyBinding == null ||
+                    !validSpotify(spotifyBinding) ||
+                    payload["routeId"]?.jsonPrimitive?.content != spotifyBinding.routeId ||
+                    pending.values.any { it.action == action }
+            )
+                return null
+            val command = (payload["command"] as? JsonPrimitive)?.content ?: return null
+            if (payload["position"] != null && payload["position"] !is JsonPrimitive) return null
+            val position =
+                (payload["position"] as? JsonPrimitive)?.let {
+                    if (it.isString) return null
+                    it.doubleOrNull ?: return null
+                }
+            if (spotifyState.playback?.admits(command, position) != true) return null
         }
         if (action == "browser.select" && selectingBrowser) return null
         // Check the expected target under the same lock as the socket write.
@@ -836,6 +1093,10 @@ class RemoteTransport(
                         }
                         if (expired.browser != null && !validBrowser(expired.browser))
                             return@synchronized
+                        if (expired.spotify != null) {
+                            if (!validSpotify(expired.spotify)) return@synchronized
+                            clearSpotify()
+                        }
                         onResult(id, expired.action, false)
                         onError(
                             "Computer did not acknowledge the action. Check its state before retrying."
@@ -843,7 +1104,7 @@ class RemoteTransport(
                     }
                 }
             }
-        pending[id] = PendingCommand(timeout, action, browserBinding)
+        pending[id] = PendingCommand(timeout, action, browserBinding, spotifyBinding)
         return id
     }
 
@@ -852,6 +1113,7 @@ class RemoteTransport(
         ++generation
         focus?.reset()
         resetBrowser()
+        resetSpotify()
         computer = null
         connected = false
         retry?.cancel()

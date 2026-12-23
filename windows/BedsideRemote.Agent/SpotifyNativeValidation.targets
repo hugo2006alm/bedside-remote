@@ -1,0 +1,103 @@
+<Project>
+  <!-- Build-time configuration guard. Early Directory.Build.props isolates QA
+       output and project extensions; verify derived paths, symbol and identity. -->
+  <Target Name="RejectSpotifyValidationInRelease" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <_SpotifyQaSymbol>$([System.String]::Copy('$(DefineConstants)').Contains('BEDSIDE_SPOTIFY_NATIVE_VALIDATION'))</_SpotifyQaSymbol>
+      <_SpotifyQaBin>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', 'bin', 'spotify-native-validation'))</_SpotifyQaBin>
+      <_SpotifyQaObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', 'obj', 'spotify-native-validation'))</_SpotifyQaObj>
+      <_SpotifyOutput>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutputPath)'))</_SpotifyOutput>
+      <_SpotifyOutDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutDir)'))</_SpotifyOutDir>
+      <_SpotifyIntermediate>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_SpotifyIntermediate>
+      <_SpotifyExtensions>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(MSBuildProjectExtensionsPath)'))</_SpotifyExtensions>
+    </PropertyGroup>
+    <Error Condition="'$(BedsideSpotifyNativeValidation)' == 'true' And '$(Configuration)' != 'Debug'"
+           Text="The Spotify native validation adapter is Debug-only, not a release feature." />
+    <Error Condition="'$(_SpotifyQaSymbol)' == 'True' And '$(BedsideSpotifyNativeValidation)' != 'true'"
+           Text="The Spotify validation symbol requires the explicit isolated Debug QA configuration." />
+    <Error Condition="'$(BedsideSpotifyNativeValidation)' == 'true' And ('$(_SpotifyQaSymbol)' != 'True' Or '$(AssemblyName)' != 'BedsideRemote.SpotifyNativeValidation')"
+           Text="Spotify validation requires its compile symbol and distinct QA assembly identity." />
+    <Error Condition="'$(BedsideSpotifyNativeValidation)' != 'true' And '$(AssemblyName)' != 'BedsideRemote'"
+           Text="An ordinary Bedside agent requires the normal compiled assembly identity." />
+    <Error Condition="'$(BedsideSpotifyNativeValidation)' == 'true' And (!$([System.String]::Copy('$(_SpotifyOutput)').StartsWith('$(_SpotifyQaBin)')) Or !$([System.String]::Copy('$(_SpotifyOutDir)').StartsWith('$(_SpotifyQaBin)')) Or !$([System.String]::Copy('$(_SpotifyIntermediate)').StartsWith('$(_SpotifyQaObj)')) Or !$([System.String]::Copy('$(_SpotifyExtensions)').StartsWith('$(_SpotifyQaObj)')))"
+           Text="Spotify validation requires isolated bin, OutDir, obj and project extensions paths." />
+  </Target>
+
+  <Target Name="RejectSpotifyValidationPublication" BeforeTargets="PrepareForPublish;ComputeResolvedFilesToPublishList;Publish">
+    <Error Condition="'$(BedsideSpotifyNativeValidation)' == 'true' Or $([System.String]::Copy('$(DefineConstants)').Contains('BEDSIDE_SPOTIFY_NATIVE_VALIDATION')) Or '$(AssemblyName)' != 'BedsideRemote'"
+           Text="Do not publish or package a Spotify native-validation build." />
+  </Target>
+
+  <!-- Guard actual resolved publish inputs as well as properties. AssemblyName
+       reads identity metadata without loading/executing the assembly; native
+       DLLs, resources and other ordinary non-managed files have no identity.
+       This also runs on a no-build publish, before the files can be copied/bundled. -->
+  <UsingTask TaskName="ValidateBedsideSpotifyPublishInput" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="false" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Reflection" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        int normalCount = 0;
+        foreach (var file in Files ?? Array.Empty<Microsoft.Build.Framework.ITaskItem>())
+        {
+            string relative = file.GetMetadata("RelativePath").Replace('\\', '/');
+            string path = file.GetMetadata("FullPath");
+            bool normal = relative.Equals("BedsideRemote.dll", StringComparison.OrdinalIgnoreCase);
+            if (normal) normalCount++;
+            if (relative.IndexOf("SpotifyNativeValidation", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                Path.GetFileName(path).IndexOf("SpotifyNativeValidation", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Log.LogError("Spotify QA artifacts cannot enter the publish payload.");
+                return false;
+            }
+            try
+            {
+                string name = AssemblyName.GetAssemblyName(path).Name;
+                if (name.Equals("BedsideRemote.SpotifyNativeValidation", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log.LogError("An actual Spotify QA assembly was found in the publish payload, irrespective of filename.");
+                    return false;
+                }
+                if (normal && !name.Equals("BedsideRemote", StringComparison.Ordinal))
+                {
+                    Log.LogError("The normal publish entry is not the normal BedsideRemote assembly.");
+                    return false;
+                }
+                if (!normal && name.Equals("BedsideRemote", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log.LogError("A duplicate or renamed normal BedsideRemote assembly was found in the publish payload.");
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is BadImageFormatException || ex is FileLoadException)
+            {
+                if (normal)
+                {
+                    Log.LogError("The normal BedsideRemote.dll publish entry has no valid managed assembly identity.");
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Log.LogError("Could not verify an actual publish input's identity.");
+                return false;
+            }
+        }
+        if (normalCount != 1)
+        {
+            Log.LogError("Exactly one normal BedsideRemote.dll publish entry is required.");
+            return false;
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="ValidateBedsideResolvedPublishInput" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ValidateBedsideSpotifyPublishInput Files="@(ResolvedFileToPublish)" />
+  </Target>
+</Project>

@@ -9,6 +9,10 @@ final class RemoteModel {
     private(set) var snapshot: Snapshot?
     private(set) var catalog: Catalog?
     private(set) var foregroundApp: DeskFocus?
+    private(set) var spotifyBinding: SpotifyBinding?
+    private(set) var spotifyPlayback: SpotifyPlayback?
+    private var spotifyFreshUntil = ContinuousClock.now
+    @ObservationIgnored private var spotifyExpiry: Task<Void, Never>?
     private(set) var connected = false
     private(set) var browserBinding: BrowserBinding?
     private(set) var guardedPlayback: Snapshot.Playback?
@@ -128,6 +132,7 @@ final class RemoteModel {
 
     @ObservationIgnored private var active = false
     @ObservationIgnored private var deskVisible = false
+    @ObservationIgnored private var spotifyControlsVisible = false
     @ObservationIgnored private var focusTask: Task<Void, Never>?
     @ObservationIgnored private var focusLease = UUID()
     @ObservationIgnored private var connection: Task<Void, Never>?
@@ -145,6 +150,7 @@ final class RemoteModel {
         var payload: [String: Any]
         var id: String
         var browser: BrowserBinding? = nil
+        var spotify: SpotifyBinding? = nil
     }
 
     private struct Pending {
@@ -152,6 +158,7 @@ final class RemoteModel {
         let timeout: Task<Void, Never>
         let accepted: (() -> Void)?
         let browser: BrowserBinding?
+        let spotify: SpotifyBinding?
     }
 
     init() {
@@ -498,12 +505,92 @@ final class RemoteModel {
         focusTask?.cancel()
         focusTask = nil
         foregroundApp = nil
+        clearSpotify()
+    }
+
+    private func clearSpotify() {
+        spotifyExpiry?.cancel()
+        spotifyExpiry = nil
+        spotifyBinding = nil
+        spotifyPlayback = nil
+        spotifyFreshUntil = .now
+    }
+
+    func setSpotifyControlsVisible(_ visible: Bool) { spotifyControlsVisible = visible }
+
+    private func currentSpotify(_ binding: SpotifyBinding) -> Bool {
+        binding.admits(current: spotifyBinding, selectedDevice: selectedID,
+                      fresh: ContinuousClock.now < spotifyFreshUntil,
+                      visibleAndConnected: connected && deskVisible && spotifyControlsVisible && active &&
+                        catalog?.controls.contains("targetedSpotifyV1") == true)
+    }
+
+    private func startSpotifyFocus(_ computer: Computer, lease: UUID, connectionID: UUID) {
+        focusTask = Task { [weak self] in
+            let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 3)
+            defer { session.invalidateAndCancel() }
+            var req = URLRequest(url: computer.endpoint.url("https", "/spotify/target/v1"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+            req.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
+            req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            var backoff = 2
+            while !Task.isCancelled {
+                let sampledAt = ContinuousClock.now
+                var target: SpotifyTarget?
+                var denied = false
+                var retry = false
+                do {
+                    let (bytes, response) = try await session.bytes(for: req)
+                    defer { bytes.task.cancel() }
+                    let status = (response as? HTTPURLResponse)?.statusCode
+                    if status == 401 || status == 403 || status == 404 { denied = true }
+                    else if status == 200 && response.expectedContentLength <= 4096 {
+                        var data = Data()
+                        for try await byte in bytes {
+                            guard data.count < 4096 else { throw BrowserTargetError.invalid }
+                            data.append(byte)
+                        }
+                        target = try SpotifyTarget.decode(data)
+                    } else { retry = true }
+                } catch { retry = true }
+                guard let self, !Task.isCancelled, self.focusLease == lease, self.generation == connectionID,
+                      self.deskVisible, self.active, self.connected, self.selectedID == computer.id else { return }
+                if let target, ContinuousClock.now < sampledAt + .seconds(3) {
+                    if self.spotifyBinding?.routeId != target.routeId || self.spotifyBinding?.deviceId != computer.id {
+                        self.spotifyBinding = SpotifyBinding(revision: UUID(), deviceId: computer.id, routeId: target.routeId)
+                    }
+                    self.spotifyPlayback = target.playback
+                    self.foregroundApp = .spotify
+                    self.spotifyFreshUntil = sampledAt + .seconds(3)
+                    self.spotifyExpiry?.cancel()
+                    let deadline = self.spotifyFreshUntil
+                    self.spotifyExpiry = Task { [weak self] in
+                        do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+                        guard let self, self.focusLease == lease, self.generation == connectionID,
+                              self.spotifyFreshUntil == deadline else { return }
+                        self.clearSpotify()
+                        self.foregroundApp = nil
+                    }
+                } else {
+                    self.clearSpotify()
+                    self.foregroundApp = nil
+                }
+                if denied { return }
+                let wait = retry ? backoff : 1
+                backoff = retry ? min(8, backoff * 2) : 2
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            }
+        }
     }
 
     private func startFocusIfNeeded() {
         guard !isPreview, active, connected, deskVisible, focusTask == nil, let computer = current else { return }
         let lease = focusLease
         let connectionID = generation
+        if catalog?.controls.contains("targetedSpotifyV1") == true {
+            startSpotifyFocus(computer, lease: lease, connectionID: connectionID)
+            return
+        }
         focusTask = Task { [weak self] in
             let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 3)
             defer { session.invalidateAndCancel() }
@@ -569,8 +656,19 @@ final class RemoteModel {
         return true
     }
 
-    func send(_ action: String, _ payload: [String: Any] = [:], browser: BrowserBinding? = nil, accepted: (() -> Void)? = nil) {
-        guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String) else { return }
+    private func validSpotifyCommand(_ action: String, payload: [String: Any], binding: SpotifyBinding?) -> Bool {
+        guard action == "spotify.commandFor" else { return true }
+        guard let binding, currentSpotify(binding), payload["routeId"] as? String == binding.routeId,
+              let command = payload["command"] as? String else { return false }
+        let position = payload["position"] as? Double
+        guard payload["position"] == nil || position != nil else { return false }
+        return spotifyPlayback?.admits(command, position) == true
+    }
+
+    func send(_ action: String, _ payload: [String: Any] = [:], browser: BrowserBinding? = nil,
+              spotify: SpotifyBinding? = nil, accepted: (() -> Void)? = nil) {
+        guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String),
+              validSpotifyCommand(action, payload: payload, binding: spotify) else { return }
         #if DEBUG && targetEnvironment(simulator)
         if preview && CommandLine.arguments.contains("--capture-input") {
             guard connected else { return }
@@ -586,6 +684,7 @@ final class RemoteModel {
         guard connected, socket != nil else { return }
         guard validBrowserCommand(action, payload: payload, binding: browser) else { return }
         if action == "browser.select" && selectingBrowser { return }
+        if action == "spotify.commandFor" && pending.values.contains(where: { $0.action == action }) { return }
         let id = UUID().uuidString.lowercased()
         let isMotion = action == "input.pointer" || action == "input.scroll" ||
             action == "input.drag" && payload["phase"] as? String == "move"
@@ -619,9 +718,9 @@ final class RemoteModel {
                 try? await Task.sleep(for: .seconds(seconds))
                 if !Task.isCancelled { finish(id, error: "Windows did not acknowledge the command.") }
             }
-            pending[id] = Pending(action: action, timeout: timeout, accepted: accepted, browser: browser)
+            pending[id] = Pending(action: action, timeout: timeout, accepted: accepted, browser: browser, spotify: spotify)
         }
-        outgoing.append(Outgoing(action: action, payload: payload, id: id, browser: browser))
+        outgoing.append(Outgoing(action: action, payload: payload, id: id, browser: browser, spotify: spotify))
         guard !sending else { return }
         sending = true
         let currentGeneration = generation
@@ -632,7 +731,8 @@ final class RemoteModel {
         while generation == id, let socket, !outgoing.isEmpty {
             let command = outgoing.removeFirst()
             if !BrowserWireAdmission.allowsDispatch(command.action, pending: pending[command.id] != nil) ||
-                !validBrowserCommand(command.action, payload: command.payload, binding: command.browser) {
+                !validBrowserCommand(command.action, payload: command.payload, binding: command.browser) ||
+                !validSpotifyCommand(command.action, payload: command.payload, binding: command.spotify) {
                 if let item = pending.removeValue(forKey: command.id) {
                     item.timeout.cancel()
                     if item.accepted != nil { pendingActions.remove(item.action) }
@@ -666,6 +766,10 @@ final class RemoteModel {
             else if error == nil { refreshLegacyBrowser() }
         }
         if let browser = item.browser, !currentBrowser(browser) { return }
+        if let spotify = item.spotify {
+            guard currentSpotify(spotify) else { return }
+            clearSpotify()
+        }
         if let error { message = error } else { item.accepted?() }
     }
 
@@ -678,6 +782,13 @@ final class RemoteModel {
             payload["routeId"] = route
             send("browser.commandFor", payload, browser: binding)
         } else { send("browser.command", payload, browser: binding) }
+    }
+
+    func spotify(_ command: String, position: Double? = nil, binding: SpotifyBinding?) {
+        guard let binding, currentSpotify(binding), spotifyPlayback?.admits(command, position) == true else { return }
+        var payload: [String: Any] = ["routeId": binding.routeId, "command": command]
+        if let position { payload["position"] = position }
+        send("spotify.commandFor", payload, spotify: binding)
     }
 
     func browserNavigate(_ key: String, binding: BrowserBinding?) {

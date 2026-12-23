@@ -8,6 +8,7 @@ namespace BedsideRemote.Agent;
 internal static class WindowsForeground
 {
     internal static ForegroundContext Read() => ForegroundContext.Sample(OnLocalInputDesktop, GetOwner, IsSpotify);
+    internal static WindowOwner? SpotifyOwner() => ForegroundContext.SpotifyOwner(OnLocalInputDesktop, GetOwner, IsSpotify);
 
     private static WindowOwner GetOwner()
     {

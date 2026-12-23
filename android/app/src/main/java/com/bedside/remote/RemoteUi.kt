@@ -56,6 +56,8 @@ import kotlinx.coroutines.launch
 data class RemoteActions(
     val focusVisible: (Boolean) -> Unit = {},
     val browserVisible: (Boolean) -> Unit = {},
+    val spotifySurface: (Boolean, Boolean) -> Unit = { _, _ -> },
+    val spotify: (SpotifyBinding?, String, Double?) -> Unit = { _, _, _ -> },
     val key: (String) -> Unit = {},
     val stroke: (String, List<String>) -> Unit = { _, _ -> },
     val navigate: (BrowserBinding?, String) -> Unit = { _, _ -> },
@@ -100,6 +102,10 @@ fun BedsideApp(state: AppState, model: RemoteViewModel) {
             RemoteActions(
                 focusVisible = model::setFocusVisible,
                 browserVisible = model::setBrowserVisible,
+                spotifySurface = model::setSpotifySurface,
+                spotify = { binding, command, position ->
+                    if (currentComputer()) model.spotify(binding, command, position)
+                },
                 key = { key -> if (currentComputer()) model.key(key) },
                 stroke = { key, mods -> if (currentComputer()) model.stroke(key, mods) },
                 navigate = { binding, key -> if (currentComputer()) model.navigate(binding, key) },
@@ -562,11 +568,16 @@ private fun RemoteScreen(
     var secondaryFocused by remember(device, state.connected) { mutableStateOf(false) }
     var appsVisible by remember(device, state.connected) { mutableStateOf(false) }
     var moreVisible by remember(device, state.connected) { mutableStateOf(false) }
-    var playbackVisible by rememberSaveable(device) { mutableStateOf(false) }
+    var surface by
+        remember(device, state.connected) { mutableStateOf(ContextRemoteSurface.UNIVERSAL) }
+    var followsSpotify by remember(device, state.connected) { mutableStateOf(true) }
+    val playbackVisible = surface == ContextRemoteSurface.BROWSER
+    val spotifyVisible = surface == ContextRemoteSurface.SPOTIFY
+    val spotifyAvailable = "targetedSpotifyV1" in state.catalog.controls
     var editing by remember(device, state.connected) { mutableStateOf(false) }
     var draft by remember(device) { mutableStateOf(PlateDraft()) }
     val interactions =
-        remember(device, state.connected, playbackVisible) { mutableStateMapOf<String, Boolean>() }
+        remember(device, state.connected, surface) { mutableStateMapOf<String, Boolean>() }
     val interacting = interactions.values.any { it }
     val contentHeld = interactions["pad"] == true || interactions["playback"] == true
     fun contentStillHeld() = interactions["pad"] == true || interactions["playback"] == true
@@ -591,7 +602,29 @@ private fun RemoteScreen(
             .requestsBrowser
     LaunchedEffect(requestsBrowser) { onBrowserSurface(requestsBrowser) }
     DisposableEffect(Unit) { onDispose { onBrowserSurface(false) } }
-    LaunchedEffect(state.connected) { if (!state.connected) playbackVisible = false }
+    val spotifyObserve =
+        motion.visible && windowInfo.isWindowFocused && !secondary && !appsVisible && !moreVisible
+    val spotifyActionable = spotifyObserve && spotifyVisible && !editing
+    val verifiedSpotify =
+        state.spotifyControl.binding?.deviceId == device &&
+            device != null &&
+            state.spotifyControl.playback != null
+    val contextBlocked = !spotifyObserve || editing || interacting
+    LaunchedEffect(spotifyObserve, spotifyActionable) {
+        actions.spotifySurface(spotifyObserve, spotifyActionable)
+    }
+    DisposableEffect(Unit) { onDispose { actions.spotifySurface(false, false) } }
+    LaunchedEffect(state.connected, followsSpotify, verifiedSpotify, contextBlocked) {
+        surface =
+            spotifyFollowSurface(
+                surface,
+                followsSpotify,
+                verifiedSpotify,
+                contextBlocked,
+                state.connected,
+            )
+    }
+    val latestSpotifyActionable by rememberUpdatedState(spotifyActionable)
     val remoteInputEnabled = motion.visible && !secondary && !appsVisible && !moreVisible
     val latestRemoteInputEnabled by rememberUpdatedState(remoteInputEnabled)
     BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
@@ -616,7 +649,21 @@ private fun RemoteScreen(
         }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                if (playbackVisible && !editing) {
+                if (spotifyVisible && !editing) {
+                    SpotifyPanel(
+                        state,
+                        actions.copy(
+                            spotify = { ticket, command, position ->
+                                if (latestSpotifyActionable && windowInfo.isWindowFocused)
+                                    actions.spotify(ticket, command, position)
+                            }
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                        heroHeight = playbackHeroHeight,
+                        motion = presentation,
+                        onInteraction = { interactions["playback"] = it },
+                    )
+                } else if (playbackVisible && !editing) {
                     PlaybackPanel(
                         state,
                         actions.copy(
@@ -731,6 +778,7 @@ private fun RemoteScreen(
                                     )
                                     if (
                                         !playbackVisible &&
+                                            !spotifyVisible &&
                                             motion.visible &&
                                             state.connected &&
                                             state.foregroundApp == DeskFocus.SPOTIFY
@@ -746,7 +794,12 @@ private fun RemoteScreen(
                             }
                             if (browserAvailable || playbackVisible) {
                                 TextButton(
-                                    onClick = { if (!contentStillHeld()) playbackVisible = true },
+                                    onClick = {
+                                        if (!contentStillHeld()) {
+                                            surface = ContextRemoteSurface.BROWSER
+                                            followsSpotify = false
+                                        }
+                                    },
                                     enabled = state.connected && !contentHeld,
                                     modifier =
                                         Modifier.semantics {
@@ -803,21 +856,22 @@ private fun RemoteScreen(
                                 Icons.Rounded.Mouse,
                                 "Mouse",
                                 "Computer mouse",
-                                !playbackVisible && !editing,
+                                !playbackVisible && !spotifyVisible && !editing,
                                 enabled = !contentHeld,
                                 modifier = Modifier.weight(1f),
                                 pressedChanged = { interactions["mouse"] = it },
                             ) {
                                 if (!contentStillHeld()) {
                                     editing = false
-                                    playbackVisible = false
+                                    surface = ContextRemoteSurface.UNIVERSAL
+                                    followsSpotify = false
                                 }
                             }
                             DockAction(
                                 Icons.Rounded.Apps,
                                 "Apps",
                                 "Open media apps",
-                                playbackVisible,
+                                playbackVisible || spotifyVisible,
                                 state.connected && !contentHeld,
                                 modifier = Modifier.weight(1f),
                                 pressedChanged = { interactions["apps"] = it },
@@ -834,7 +888,7 @@ private fun RemoteScreen(
                                 pressedChanged = { interactions["keyboard"] = it },
                             ) {
                                 if (!contentStillHeld()) {
-                                    playbackVisible = false
+                                    surface = ContextRemoteSurface.UNIVERSAL
                                     editing = !editing
                                 }
                             }
@@ -860,10 +914,38 @@ private fun RemoteScreen(
                                             onClick = {
                                                 moreVisible = false
                                                 editing = false
-                                                playbackVisible = true
+                                                surface = ContextRemoteSurface.BROWSER
+                                                followsSpotify = false
                                             },
                                             enabled = state.connected,
                                         )
+                                    if (spotifyAvailable) {
+                                        DropdownMenuItem(
+                                            text = { Text("Spotify controls") },
+                                            onClick = {
+                                                moreVisible = false
+                                                editing = false
+                                                followsSpotify = false
+                                                surface = ContextRemoteSurface.SPOTIFY
+                                            },
+                                            enabled = state.connected,
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (followsSpotify)
+                                                        "Following verified foreground"
+                                                    else "Follow verified foreground"
+                                                )
+                                            },
+                                            onClick = {
+                                                moreVisible = false
+                                                editing = false
+                                                followsSpotify = true
+                                            },
+                                            enabled = state.connected && !followsSpotify,
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Windows controls") },
                                         onClick = {
@@ -938,7 +1020,17 @@ private fun RemoteScreen(
                     ({
                         appsVisible = false
                         editing = false
-                        playbackVisible = true
+                        surface = ContextRemoteSurface.BROWSER
+                        followsSpotify = false
+                    })
+                else null,
+            openSpotify =
+                if (spotifyAvailable)
+                    ({
+                        appsVisible = false
+                        editing = false
+                        followsSpotify = false
+                        surface = ContextRemoteSurface.SPOTIFY
                     })
                 else null,
             dismiss = { appsVisible = false },
@@ -1119,6 +1211,7 @@ private fun MediaAppsDialog(
     state: AppState,
     actions: RemoteActions,
     openPlayback: (() -> Unit)? = null,
+    openSpotify: (() -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -1138,6 +1231,16 @@ private fun MediaAppsDialog(
                         Icon(Icons.Rounded.PlayCircle, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Browser playback")
+                    }
+                if (openSpotify != null)
+                    OutlinedButton(
+                        openSpotify,
+                        enabled = state.connected,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.MusicNote, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Spotify controls")
                     }
                 if (state.catalog.apps.isEmpty())
                     Text("Update the Windows agent and reconnect to load its media apps.")
@@ -1375,6 +1478,181 @@ private fun CeramicTransport(
                     else MaterialTheme.colorScheme.onSurface)
                     .copy(alpha = if (enabled) 1f else .38f),
         )
+    }
+}
+
+@Composable
+internal fun SpotifyPanel(
+    state: AppState,
+    actions: RemoteActions,
+    modifier: Modifier = Modifier,
+    heroHeight: Dp = 190.dp,
+    motion: PresentationMotion =
+        PresentationMotion(false, false, false, false, false, true, false, false),
+    onInteraction: (Boolean) -> Unit = {},
+) {
+    val binding = state.spotifyControl.binding?.takeIf { it.deviceId == state.selectedId }
+    val playback = state.spotifyControl.playback?.takeIf { binding != null }
+    val enabled = state.connected && binding != null && motion.visible && !motion.modalOrTyping
+    val scroll = rememberScrollState()
+    var held by remember(binding) { mutableStateOf(false) }
+    LaunchedEffect(held, scroll.isScrollInProgress) {
+        onInteraction(held || scroll.isScrollInProgress)
+    }
+    DisposableEffect(Unit) { onDispose { onInteraction(false) } }
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .46f)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(scroll).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (binding == null || playback == null) {
+                Text("No confirmed Spotify player", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Bring the supported Spotify app to the foreground or use the mouse. No command will be sent to a different player.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                return@Column
+            }
+            key(binding) {
+                var seeking by remember(binding) { mutableStateOf<Float?>(null) }
+                var captured by remember(binding) { mutableStateOf<SpotifyBinding?>(null) }
+                val pressing = remember(binding) { mutableStateMapOf<String, Boolean>() }
+                val sliderSource = remember(binding) { MutableInteractionSource() }
+                val dragged by sliderSource.collectIsDraggedAsState()
+                val pressed by sliderSource.collectIsPressedAsState()
+                LaunchedEffect(
+                    seeking != null || dragged || pressed || pressing.values.any { it }
+                ) {
+                    held = seeking != null || dragged || pressed || pressing.values.any { it }
+                }
+                val timeline =
+                    playback.timeline?.takeIf { it.valid && "seek" in playback.capabilities }
+                LaunchedEffect(timeline != null, enabled) {
+                    if (timeline == null || !enabled) {
+                        seeking = null
+                        captured = null
+                    }
+                }
+                Text(
+                    playback.title.ifBlank { "Spotify" },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (playback.artist.isNotBlank())
+                    Text(
+                        playback.artist,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                BoxWithConstraints(
+                    Modifier.fillMaxWidth()
+                        .height(heroHeight)
+                        .etchedPlate(state.lightTheme, enabled),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (motion.ambient && !held && !scroll.isScrollInProgress)
+                        AmbientReflection(Modifier.matchParentSize())
+                    AcquisitionCue(
+                        binding.revision,
+                        motion.contextCue && !held && !scroll.isScrollInProgress,
+                        Modifier.matchParentSize(),
+                    )
+                    val side = (maxWidth * .25f).coerceIn(48.dp, 78.dp)
+                    val center = (maxWidth * .34f).coerceIn(64.dp, 112.dp)
+                    val still =
+                        motion.reducedMotion || !motion.systemAnimations || motion.powerSaving
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if ("previous" in playback.capabilities)
+                            CeramicTransport(
+                                Icons.Rounded.SkipPrevious,
+                                "Previous track",
+                                enabled,
+                                side,
+                                false,
+                                state.lightTheme,
+                                still,
+                                { pressing["previous"] = it },
+                            ) {
+                                actions.spotify(binding, "previous", null)
+                            }
+                        if ("playPause" in playback.capabilities)
+                            CeramicTransport(
+                                if (playback.paused) Icons.Rounded.PlayArrow
+                                else Icons.Rounded.Pause,
+                                if (playback.paused) "Play Spotify" else "Pause Spotify",
+                                enabled,
+                                center,
+                                true,
+                                state.lightTheme,
+                                still,
+                                { pressing["play"] = it },
+                            ) {
+                                actions.spotify(binding, "playPause", null)
+                            }
+                        if ("next" in playback.capabilities)
+                            CeramicTransport(
+                                Icons.Rounded.SkipNext,
+                                "Next track",
+                                enabled,
+                                side,
+                                false,
+                                state.lightTheme,
+                                still,
+                                { pressing["next"] = it },
+                            ) {
+                                actions.spotify(binding, "next", null)
+                            }
+                    }
+                }
+                if (timeline != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(timeLabel(seeking?.toDouble() ?: timeline.position))
+                        Text(timeLabel(timeline.duration))
+                    }
+                    val range = timeline.min.toFloat()..timeline.max.toFloat()
+                    // Float representation can collapse an extremely short range. Disable rather
+                    // than
+                    // constructing an invalid Slider. The server still checks the exact Double
+                    // range.
+                    if (range.start < range.endInclusive)
+                        Slider(
+                            value = (seeking ?: timeline.position.toFloat()).coerceIn(range),
+                            onValueChange = {
+                                if (captured == null) captured = binding
+                                seeking = it
+                            },
+                            onValueChangeFinished = {
+                                val ticket = captured
+                                val position =
+                                    seeking?.toDouble()?.coerceIn(timeline.min, timeline.max)
+                                if (ticket != null && position != null)
+                                    actions.spotify(ticket, "seek", position)
+                                captured = null
+                                seeking = null
+                            },
+                            valueRange = range,
+                            enabled = enabled,
+                            interactionSource = sliderSource,
+                            modifier =
+                                Modifier.semantics {
+                                    contentDescription = "Spotify playback position"
+                                },
+                        )
+                }
+            }
+        }
     }
 }
 

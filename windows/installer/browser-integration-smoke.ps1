@@ -14,7 +14,7 @@ $pipe = $null
 try {
     $setup = Start-Process -FilePath (Resolve-Path -LiteralPath $Installer).ProviderPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $target + '"')) -WindowStyle Hidden -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw 'Bedside browser test installation failed.' }
-    $harness = Join-Path $env:GITHUB_WORKSPACE 'windows/BedsideRemote.IntegrationTests/bin/Release/net10.0-windows/BedsideRemote.IntegrationTests.dll'
+    $harness = Join-Path $env:GITHUB_WORKSPACE 'windows/BedsideRemote.IntegrationTests/bin/Release/net10.0-windows10.0.19041.0/BedsideRemote.IntegrationTests.dll'
     $pipe = Start-Process -FilePath 'dotnet.exe' -ArgumentList @(('"' + $harness + '"'), '--wait-browser-handshake', ('"' + $probe + '"')) -WindowStyle Hidden -PassThru
     $until = [DateTime]::UtcNow.AddSeconds(12)
     while (-not (Test-Path -LiteralPath "$probe.ready") -and [DateTime]::UtcNow -lt $until -and -not $pipe.HasExited) { Start-Sleep -Milliseconds 250 }

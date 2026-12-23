@@ -29,6 +29,7 @@ data class AppState(
     val remote: RemoteState = RemoteState(),
     val catalog: AgentCatalog = AgentCatalog(),
     val browserControl: BrowserControlState = BrowserControlState(),
+    val spotifyControl: SpotifyControlState = SpotifyControlState(),
     val error: String? = null,
     val notice: String? = null,
     val pairing: Boolean = false,
@@ -80,6 +81,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             },
+            onSpotify = { spotify -> mutableState.update { it.copy(spotifyControl = spotify) } },
             onBrowser = { browser -> mutableState.update { it.copy(browserControl = browser) } },
             onFocus = { hint -> mutableState.update { it.copy(foregroundHint = hint) } },
             onState = { remote -> mutableState.update { it.copy(remote = remote) } },
@@ -345,6 +347,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setFocusVisible(visible: Boolean) = transport.setFocusVisible(visible)
 
+    fun setSpotifySurface(observe: Boolean, controls: Boolean) =
+        transport.setSpotifySurface(observe, controls)
+
     fun setBrowserVisible(visible: Boolean) = transport.setBrowserVisible(visible)
 
     fun cancelPairing() {
@@ -439,6 +444,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun browser(binding: BrowserBinding?, command: String, position: Double?) {
         transport.sendBrowser(binding, command, position)
+    }
+
+    fun spotify(binding: SpotifyBinding?, command: String, position: Double?) {
+        transport.sendSpotify(binding, command, position)
     }
 
     fun session(id: String) {

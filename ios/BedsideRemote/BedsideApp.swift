@@ -122,7 +122,14 @@ private struct RemoteView: View {
     @State private var pointerHeld = false
     @State private var controlHeld = false
     @State private var playbackHeld = false
-    @State private var playback = false
+    @State private var surface: ContextRemoteSurface = .universal
+    @State private var followsSpotify = true
+    private var playback: Bool { surface == .browser }
+    private var spotifySurface: Bool { surface == .spotify }
+    private var contextBlocked: Bool {
+        !visible || phase != .active || sheet != nil || pendingDestination != nil ||
+            editingInline || pointerHeld || controlHeld || playbackHeld
+    }
     @State private var arrivalID = UUID().uuidString
     @State private var didRequestArrival = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -132,7 +139,7 @@ private struct RemoteView: View {
         case keyboard, windows, apps, more
         var id: String { rawValue }
     }
-    private enum Destination { case keyboard, windows, playback, devices, queue, settings }
+    private enum Destination { case keyboard, windows, playback, spotify, follow, devices, queue, settings }
 
     private func detents(for value: Sheet) -> Set<PresentationDetent> {
         (value == .apps || value == .more) && !textSize.isAccessibilitySize ? [.medium, .large] : [.large]
@@ -144,7 +151,8 @@ private struct RemoteView: View {
 
     private var policy: RemotePresentationPolicy {
         RemotePresentationPolicy(visible: visible, active: phase == .active, connected: model.connected,
-                                 eligibleSurface: !playback || model.browserBinding != nil && model.browserPlayback != nil,
+                                 eligibleSurface: spotifySurface ? model.spotifyBinding != nil && model.spotifyPlayback != nil :
+                                    !playback || model.browserBinding != nil && model.browserPlayback != nil,
                                  modal: sheet != nil || pendingDestination != nil,
                                  interacting: editingInline || pointerHeld || controlHeld || playbackHeld,
                                  lowPower: lowPower, reduceMotion: systemReduceMotion || reduceRemoteMotion,
@@ -162,7 +170,13 @@ private struct RemoteView: View {
                             .frame(maxHeight: min(112, max(48, proxy.size.height * 0.22)))
                     } else { RemoteNotice(model: model) }
                 }
-                if playback {
+                if spotifySurface {
+                    SpotifyPlaybackView(model: model, ambient: policy.allowAmbient,
+                                        arrival: didRequestArrival && policy.allowArrival, arrivalID: arrivalID,
+                                        onInteraction: { playbackHeld = $0 })
+                        .disabled(!visible || phase != .active || sheet != nil)
+                        .onDisappear { playbackHeld = false }
+                } else if playback {
                     PlaybackView(model: model, ambient: policy.allowAmbient,
                                  arrival: didRequestArrival && policy.allowArrival,
                                  arrivalID: arrivalID, onInteraction: { playbackHeld = $0 })
@@ -182,17 +196,20 @@ private struct RemoteView: View {
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
             // Capture-only fixture starts on the requested playback surface. Live sessions never
             // infer foreground authorization from a selected browser tab.
-            if model.isPreview && model.browserPlayback != nil { playback = true }
+            if model.isPreview && model.browserPlayback != nil { surface = .browser; followsSpotify = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onChange(of: model.selectedID) { _, _ in
-            draft.clear(); editingInline = false; sheet = nil; playback = false
+            draft.clear(); editingInline = false; sheet = nil; surface = .universal; followsSpotify = true
             pointerHeld = false; controlHeld = false; playbackHeld = false; didRequestArrival = false; pendingDestination = nil
         }
         .onChange(of: model.connected) { _, online in
-            if !online { editingInline = false; sheet = nil; pointerHeld = false; controlHeld = false; playbackHeld = false; didRequestArrival = false; pendingDestination = nil }
+            if !online {
+                editingInline = false; sheet = nil; pointerHeld = false; controlHeld = false; playbackHeld = false
+                didRequestArrival = false; pendingDestination = nil; surface = .universal; followsSpotify = true
+            }
         }
         .onChange(of: sheet?.id) { _, value in
             if value != nil { editingInline = false; pointerHeld = false; controlHeld = false; playbackHeld = false; didRequestArrival = false }
@@ -201,9 +218,17 @@ private struct RemoteView: View {
         .onChange(of: phase) { _, value in if value != .active { editingInline = false; pointerHeld = false; controlHeld = false; playbackHeld = false; didRequestArrival = false } }
         .onChange(of: policy.allowArrival) { _, allowed in if !allowed { didRequestArrival = false } }
         .onChange(of: model.browserBinding) { _, _ in playbackHeld = false; didRequestArrival = false }
+        .onChange(of: model.spotifyBinding) { _, _ in
+            if !playbackHeld { reconcileSpotify() }
+        }
+        .onChange(of: contextBlocked) { _, blocked in if !blocked { reconcileSpotify() } }
+        .onChange(of: followsSpotify) { _, following in if following { reconcileSpotify() } }
         .onChange(of: visible && phase == .active && sheet == nil, initial: true) { _, shown in model.setDeskVisible(shown) }
         .onChange(of: browserSurfaceVisible, initial: true) { _, shown in model.setBrowserVisible(shown) }
-        .onDisappear { model.setDeskVisible(false); model.setBrowserVisible(false) }
+        .onChange(of: spotifySurface && visible && phase == .active && sheet == nil && pendingDestination == nil && !editingInline, initial: true) { _, shown in
+            model.setSpotifyControlsVisible(shown)
+        }
+        .onDisappear { model.setSpotifyControlsVisible(false); model.setDeskVisible(false); model.setBrowserVisible(false) }
         .sheet(item: $sheet, onDismiss: completeDestination) { value in
             NavigationStack {
                 Group {
@@ -287,9 +312,9 @@ private struct RemoteView: View {
                 let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
                 layout {
                     HStack(spacing: 2) {
-                        dockButton("Touchpad", "cursorarrow", selected: !playback) { showPlayback(false) }
+                        dockButton("Touchpad", "cursorarrow", selected: !playback && !spotifySurface) { showPlayback(false) }
                             .accessibilityIdentifier("remote-touchpad")
-                        dockButton("Apps", "square.grid.2x2", selected: playback) { sheet = .apps }
+                        dockButton("Apps", "square.grid.2x2", selected: playback || spotifySurface) { sheet = .apps }
                             .accessibilityIdentifier("remote-apps")
                     }
                     HStack(spacing: 2) {
@@ -328,9 +353,8 @@ private struct RemoteView: View {
             if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
             if !editingInline && model.connected {
                 if model.foregroundApp == .spotify {
-                    // Read-only focus indication, not a native player session.
                     Label("Spotify", systemImage: "music.note").font(.caption)
-                        .accessibilityLabel("Spotify in focus; dedicated controls unavailable")
+                        .accessibilityLabel(model.spotifyBinding != nil ? "Verified Spotify target" : "Spotify in focus; dedicated controls unavailable")
                         .accessibilityIdentifier("remote-foreground")
                 }
                 if model.browserPlayback != nil || model.snapshot?.sessions.isEmpty == false || playback {
@@ -356,7 +380,7 @@ private struct RemoteView: View {
 
     private func toggleKeyboard() {
         guard model.connected, !pointerHeld, !playbackHeld else { return }
-        if playback { showPlayback(false) }
+        if playback || spotifySurface { applySurface(.universal) }
         // Animate the existing contact plate's composer geometry and matched dock shape.
         // No command, endpoint or target change follows from this animation.
         withAnimation(systemReduceMotion || reduceRemoteMotion || lowPower ? nil : .spring(response: 0.30, dampingFraction: 0.9)) {
@@ -364,13 +388,26 @@ private struct RemoteView: View {
         }
     }
 
-    private func showPlayback(_ requested: Bool) {
-        guard !pointerHeld, !playbackHeld, playback != requested else { return }
-        editingInline = false
-        // The obsolete command view is replaced immediately. Animate only the light aperture.
-        playback = requested
+    private func applySurface(_ requested: ContextRemoteSurface) {
+        guard requested != surface else { return }
+        // Replace obsolete controls immediately. Only decorative aperture arrival animates.
+        surface = requested
         arrivalID = UUID().uuidString
         didRequestArrival = policy.allowArrival
+    }
+
+    private func reconcileSpotify() {
+        let desired = SpotifyFollowPolicy.surface(current: surface, following: followsSpotify,
+            verifiedSpotify: model.spotifyBinding != nil && model.spotifyPlayback != nil,
+            blocked: contextBlocked, connected: model.connected)
+        applySurface(desired)
+    }
+
+    private func showPlayback(_ requested: Bool) {
+        guard !pointerHeld, !playbackHeld else { return }
+        followsSpotify = false // Explicit manual pin. Never let a foreground hint override it.
+        editingInline = false
+        applySurface(requested ? .browser : .universal)
     }
 
     private func choose(_ destination: Destination) {
@@ -385,6 +422,8 @@ private struct RemoteView: View {
         case .keyboard: sheet = .keyboard
         case .windows: sheet = .windows
         case .playback: showPlayback(true)
+        case .spotify: followsSpotify = false; editingInline = false; applySurface(.spotify)
+        case .follow: followsSpotify = true; editingInline = false; reconcileSpotify()
         case .devices: devices()
         case .queue: queue()
         case .settings: settings()
@@ -399,9 +438,12 @@ private struct RemoteView: View {
                     Button("Browser playback", systemImage: "play.rectangle") { choose(.playback) }
                         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                 }
-                if model.foregroundApp == .spotify {
+                if model.catalog?.controls.contains("targetedSpotifyV1") == true {
+                    Button("Spotify controls", systemImage: "music.note") { choose(.spotify) }
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                } else if model.foregroundApp == .spotify {
                     Label("Spotify is in focus", systemImage: "music.note").font(.headline)
-                    Text("Use the touchpad or Windows controls. Dedicated Spotify controls are not yet available.")
+                    Text("Use the touchpad or Windows controls. No verified Spotify player.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Text("Open on Windows").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -422,6 +464,11 @@ private struct RemoteView: View {
     private var moreOptions: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                if model.catalog?.controls.contains("targetedSpotifyV1") == true {
+                    Button("Follow verified foreground", systemImage: followsSpotify ? "checkmark.circle.fill" : "scope") {
+                        choose(.follow)
+                    }.frame(minHeight: 44).accessibilityIdentifier("remote-follow-foreground")
+                }
                 Button("Touch Bar", systemImage: "rectangle.split.3x1") { choose(.windows) }
                     .frame(minHeight: 44).disabled(!model.connected).accessibilityIdentifier("open-touch-bar")
                 Button("PC keyboard", systemImage: "command") { choose(.keyboard) }

@@ -18,9 +18,16 @@ public sealed record ForegroundContext(int Version, string? ForegroundAppId)
     // A selected remote session, installed app or background player is not a focus observation.
     public static ForegroundContext Sample(Func<bool> interactive, Func<WindowOwner> capture, Func<uint, bool> spotify)
     {
-        if (!interactive()) return Unknown;
+        return SpotifyOwner(interactive, capture, spotify) != null ? new(1, "spotify") : Unknown;
+    }
+
+    // The local-only owner ticket is used by exact media adapters to corroborate
+    // foreground identity again at command time; it never enters the wire model.
+    public static WindowOwner? SpotifyOwner(Func<bool> interactive, Func<WindowOwner> capture, Func<uint, bool> spotify)
+    {
+        if (!interactive()) return null;
         var before = capture();
-        if (!before.Valid || !spotify(before.Process)) return Unknown;
-        return capture() == before && interactive() ? new(1, "spotify") : Unknown;
+        if (!before.Valid || !spotify(before.Process)) return null;
+        return capture() == before && interactive() ? before : null;
     }
 }

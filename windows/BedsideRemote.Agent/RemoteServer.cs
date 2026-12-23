@@ -14,6 +14,7 @@ public sealed class RemoteServer
 {
     private readonly Storage storage;
     private readonly Engine engine;
+    private readonly SpotifyTargetBroker? spotify;
     private readonly object deviceLock = new();
     private readonly List<PairedDevice> devices;
     private readonly ConcurrentDictionary<string, Client> clients = new();
@@ -32,9 +33,9 @@ public sealed class RemoteServer
     public int ActiveConnections => clients.Count;
     internal Func<Guid, CancellationToken, Task>? AfterAcknowledgementSent { get; set; }
     internal Func<ForegroundContext> ReadForeground { get; set; } = WindowsForeground.Read;
-    public RemoteServer(Storage storage, Engine engine)
+    public RemoteServer(Storage storage, Engine engine, SpotifyTargetBroker? spotify = null)
     {
-        this.storage = storage; this.engine = engine;
+        this.storage = storage; this.engine = engine; this.spotify = spotify;
         devices = storage.Read<List<PairedDevice>>("devices.dpapi", true) ?? [];
         engine.Changed += Broadcast;
     }
@@ -67,7 +68,9 @@ public sealed class RemoteServer
         app.MapGet("/apps", async context =>
         {
             if (AuthenticatedDeviceId(context) == null) { context.Response.StatusCode = 401; return; }
-            await context.Response.WriteAsJsonAsync(new { version = 1, controls = new[] { "drag", "desktopNavigation", "keyStudio", "guardedBrowserV1" }, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
+            string[] controls = spotify == null ? ["drag", "desktopNavigation", "keyStudio", "guardedBrowserV1"]
+                : ["drag", "desktopNavigation", "keyStudio", "guardedBrowserV1", "targetedSpotifyV1"];
+            await context.Response.WriteAsJsonAsync(new { version = 1, controls, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
         });
         app.MapGet("/browser/target/v1", async context =>
         {
@@ -77,6 +80,29 @@ public sealed class RemoteServer
             var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, Protocol.Json);
             lock (deviceLock)
                 if (!devices.Any(d => d.DeviceId == deviceId)) { context.Response.StatusCode = 401; return; }
+            if (bytes.Length > 4096) { context.Response.StatusCode = 503; return; }
+            context.Response.ContentType = "application/json";
+            await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
+        });
+        app.MapGet("/spotify/target/v1", async context =>
+        {
+            var deviceId = AuthenticatedDeviceId(context);
+            if (deviceId == null) { context.Response.StatusCode = 401; return; }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(2500));
+            bool Authorized()
+            {
+                lock (deviceLock) return Volatile.Read(ref stopping) == 0 &&
+                    !context.RequestAborted.IsCancellationRequested && devices.Any(d => d.DeviceId == deviceId);
+            }
+            SpotifyTargetEnvelope target = SpotifyTargetEnvelope.Unavailable;
+            if (spotify != null)
+            {
+                try { target = await spotify.ReadAsync(deviceId, Authorized, deadline.Token); }
+                catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested) { }
+            }
+            if (!Authorized()) { context.Response.StatusCode = 401; return; }
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(target, Protocol.Json);
             if (bytes.Length > 4096) { context.Response.StatusCode = 503; return; }
             context.Response.ContentType = "application/json";
             await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
@@ -151,6 +177,7 @@ public sealed class RemoteServer
         using var connectionLifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         Task pendingBrowser = Task.CompletedTask;
         Task pendingText = Task.CompletedTask;
+        Task pendingSpotify = Task.CompletedTask;
         var closeStatus = WebSocketCloseStatus.NormalClosure;
         var closeReason = "Connection ended.";
         try
@@ -190,6 +217,11 @@ public sealed class RemoteServer
                     if (!pendingText.IsCompleted) await AcknowledgeAsync(client, command.Id, false, "Text input is busy; this action was not queued.", connectionLifetime.Token);
                     else pendingText = DispatchTextAsync(client, command, connectionLifetime.Token);
                 }
+                else if (command.Action == "spotify.commandFor")
+                {
+                    if (!pendingSpotify.IsCompleted) await AcknowledgeAsync(client, command.Id, false, "Spotify is busy; this action was not queued.", connectionLifetime.Token);
+                    else pendingSpotify = DispatchSpotifyAsync(client, command, connectionLifetime.Token);
+                }
                 else if (Engine.IsImmediate(command)) await ExecuteAndAcknowledgeAsync(client, command, connectionLifetime.Token);
                 else if (!browserAdmission.Wait(0)) await AcknowledgeAsync(client, command.Id, false, "Browser is busy; wait for the current action and try again.", connectionLifetime.Token);
                 else pendingBrowser = DispatchBrowserAsync(client, command, connectionLifetime.Token);
@@ -203,6 +235,7 @@ public sealed class RemoteServer
             connectionLifetime.Cancel();
             await pendingBrowser;
             await pendingText;
+            await pendingSpotify;
             clients.TryRemove(connectionId, out _);
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
@@ -221,6 +254,20 @@ public sealed class RemoteServer
             try { result = await ExecuteAsync(client, command, deadline.Token); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             { result = (false, "Text input timed out. Some text may already have been entered; check the document before retrying."); }
+            await AcknowledgeAsync(client, command.Id, result.Ok, result.Error, token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException or IOException) { }
+    }
+    private async Task DispatchSpotifyAsync(Client client, Command command, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            (bool Ok, string? Error) result;
+            try { result = await ExecuteAsync(client, command, deadline.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            { result = (false, "Spotify action timed out. Check playback before trying again."); }
             await AcknowledgeAsync(client, command.Id, result.Ok, result.Error, token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException or IOException) { }
@@ -261,7 +308,21 @@ public sealed class RemoteServer
             if (Volatile.Read(ref stopping) != 0) throw new OperationCanceledException(token);
             lock (deviceLock)
                 if (!devices.Any(x => x.DeviceId == client.DeviceId)) throw new InvalidOperationException("Device was revoked.");
-            await engine.ExecuteAsync(command, token); ok = true;
+            if (command.Action == "spotify.commandFor")
+            {
+                bool Authorized()
+                {
+                    lock (deviceLock) return Volatile.Read(ref stopping) == 0 &&
+                        !token.IsCancellationRequested && client.Socket.State == WebSocketState.Open &&
+                        devices.Any(d => d.DeviceId == client.DeviceId);
+                }
+                var payload = command.Payload;
+                ok = spotify != null && await spotify.ExecuteAsync(client.DeviceId,
+                    payload.GetProperty("routeId").GetString()!, payload.GetProperty("command").GetString()!,
+                    payload.TryGetProperty("position", out var position) ? position.GetDouble() : null, Authorized, token);
+                if (!ok) error = "Spotify target changed or rejected the requested action. Check playback before trying again.";
+            }
+            else { await engine.ExecuteAsync(command, token); ok = true; }
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { error = ex.Message; }
         return (ok, error);
