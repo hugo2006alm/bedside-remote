@@ -140,3 +140,129 @@ test('background tracks multiple tabs, explicit selection, reload and native com
     assert.equal((await status()).connected, true, 'a valid legacy command confirms an older host without a ready notice');
   } finally { for (const timer of timers) clearTimeout(timer); }
 });
+
+test('guarded route is offered only after feature negotiation and rejects active, document, capability and reconnect races', async () => {
+  const { webcrypto } = await import('node:crypto');
+  const runtimeMessage = new EventBus(), nativeMessage = new EventBus(), nativeDisconnect = new EventBus();
+  const activated = new EventBus(), updated = new EventBus(), removed = new EventBus();
+  const nativeOut: Record<string, unknown>[] = [];
+  const playerCommands: { tabId: number; message: Record<string, unknown> }[] = [];
+  const resets: { tabId: number; epoch: string; type: string }[] = [];
+  const live = new Map([[1, { id: 1, url: 'https://www.netflix.com/watch/1', active: true }],
+    [2, { id: 2, url: 'https://www.netflix.com/watch/2', active: false }]]);
+  const identity = new Map<number, { instance: string; routeId?: string; epoch?: string }>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let hold: (() => void) | undefined;
+  let delayCommand = false;
+  const api = {
+    runtime: {
+      id: 'fixture', onMessage: runtimeMessage, getURL: (path: string) => 'moz-extension://fixture/' + path,
+      getManifest: () => ({ host_permissions: ['https://www.netflix.com/*'] }),
+      connectNative: () => ({ onMessage: nativeMessage, onDisconnect: nativeDisconnect, postMessage: (value: Record<string, unknown>) => nativeOut.push(value), disconnect: () => {} })
+    },
+    tabs: {
+      get: async (id: number) => live.get(id), query: async () => [],
+      onActivated: activated, onUpdated: updated, onRemoved: removed,
+      sendMessage: async (tabId: number, message: Record<string, unknown>) => {
+        if (message.type === 'player.identity') return { ...identity.get(tabId), url: live.get(tabId)?.url };
+        if (message.type === 'player.snapshot') return { ok: true };
+        if (message.type === 'player.routeReset' || message.type === 'player.routeInvalidate') {
+          resets.push({ tabId, epoch: message.epoch as string, type: message.type }); return { ok: true };
+        }
+        playerCommands.push({ tabId, message });
+        if (delayCommand) await new Promise<void>(resolve => { hold = resolve; });
+        return { ok: true };
+      }
+    },
+    alarms: { onAlarm: new EventBus(), create: async () => {} }
+  };
+  const module = await build({ entryPoints: ['src/background.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+  runInNewContext(module.outputFiles[0]!.text, {
+    browser: api, crypto: webcrypto, TextEncoder, URL, console,
+    setTimeout: (callback: () => void, delay: number) => {
+      const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay); timers.add(timer); return timer;
+    },
+    clearTimeout: (timer: ReturnType<typeof setTimeout>) => { timers.delete(timer); clearTimeout(timer); }
+  });
+  const a = webcrypto.randomUUID(), b = webcrypto.randomUUID(), changed = webcrypto.randomUUID();
+  const state = (caps: string[] = ['playPause', 'seek']) => ({ platform: 'netflix', title: 'Video', paused: true, position: 10, duration: 120, ended: false, capabilities: caps });
+  function sendState(tabId: number, instance: string, routeId?: string, epoch?: string, revision = 1, caps?: string[]) {
+    const message = { type: 'player.state', instance, state: state(caps), ...(routeId && epoch ? { routeId, epoch, revision } : {}) };
+    return runtimeMessage.emit(message, { id: api.runtime.id, tab: live.get(tabId), frameId: 0, url: live.get(tabId)!.url })[0] as Promise<{ ok: boolean }>;
+  }
+  async function report(tabId: number, instance: string, routeId?: string, epoch?: string, revision = 1, caps?: string[]) {
+    identity.set(tabId, { instance, routeId, epoch });
+    return sendState(tabId, instance, routeId, epoch, revision, caps);
+  }
+  const offer = () => nativeMessage.emit({ version: 1, type: 'native.features', features: ['guardedBrowserV1'] });
+  const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+  async function command(id: string, tabId: number, routeId: string, name = 'playPause') {
+    nativeMessage.emit({ version: 1, type: 'browser.routedCommand', id, tabId, expectedRouteId: routeId, command: name });
+    await wait();
+    return nativeOut.filter(message => message.id === id).at(-1);
+  }
+  try {
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    await report(1, 'one'); await report(2, 'two');
+    assert.equal(nativeOut.at(-1)?.type, 'browser.state');
+    assert.ok(!(nativeOut.at(-1)?.tabs as Record<string, unknown>[])[0]!.routeId);
+    offer(); await wait();
+    const epoch = resets.find(item => item.tabId === 1)!.epoch;
+    assert.equal(nativeOut.at(-1)?.type, 'browser.routedState');
+    assert.ok((nativeOut.at(-1)?.tabs as Record<string, unknown>[]).every(item => item.routeId === null));
+    assert.equal((await report(1, 'one', a, epoch)).ok, true);
+    assert.equal((await report(2, 'two', b, epoch)).ok, true);
+    activated.emit({ tabId: 2 });
+    assert.equal((await command('stale-active', 1, a))?.ok, false);
+    assert.equal(playerCommands.length, 0);
+    activated.emit({ tabId: 99 });
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'unknown activated target must invalidate guarded selection');
+    assert.equal((await command('unknown-active', 2, b))?.ok, false);
+    activated.emit({ tabId: 1 });
+    assert.equal((await command('stale-aba', 1, a))?.ok, false, 'A→B→A selection must invalidate the old A route');
+    assert.equal((await sendState(1, 'one', a, epoch, 2)).ok, false, 'a stale selected-tab report cannot restore the retired lease');
+    assert.equal((await command('wrong-route', 1, b))?.ok, false);
+    const reselected = webcrypto.randomUUID();
+    assert.equal((await report(1, 'one', reselected, epoch, 3)).ok, true);
+    const valid = await command('valid', 1, reselected);
+    assert.equal(valid?.type, 'browser.guardedResult'); assert.equal(valid?.ok, true); assert.equal(valid?.routeId, reselected);
+    assert.equal(playerCommands.at(-1)?.tabId, 1);
+    assert.equal((await report(1, 'one', changed, epoch, 4, ['seek'])).ok, true);
+    assert.equal((await sendState(1, 'one', reselected, epoch, 3)).ok, false, 'late old route cannot overwrite source replacement');
+    assert.equal((await command('old-source', 1, a))?.ok, false);
+    assert.equal((await command('missing-capability', 1, changed))?.ok, false);
+    assert.equal(playerCommands.length, 1);
+    live.get(1)!.url = 'https://www.netflix.com/watch/3';
+    updated.emit(1, { url: live.get(1)!.url });
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'selected tab navigation cannot transiently select another guarded target');
+    assert.ok(resets.some(item => item.tabId === 1 && item.type === 'player.routeInvalidate'));
+    assert.equal((await sendState(1, 'one', changed, epoch, 5)).ok, false, 'invalidated URL route cannot resurrect even before new content response');
+    const fresh = webcrypto.randomUUID();
+    await report(1, 'new-document', fresh, epoch);
+    assert.equal((await command('old-doc', 1, changed))?.ok, false);
+    delayCommand = true;
+    await command('in-flight', 1, fresh);
+    assert.ok(hold);
+    await runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') })[0];
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    assert.equal(nativeOut.at(-1)?.type, 'browser.state', 'new extension reconnecting to an old agent stays legacy until offer');
+    offer(); await wait();
+    const newEpoch = resets.filter(item => item.tabId === 1).at(-1)!.epoch;
+    assert.notEqual(newEpoch, epoch);
+    hold?.(); delayCommand = false; await wait();
+    assert.equal(nativeOut.filter(message => message.id === "in-flight").at(-1), undefined, 'old delayed ACK cannot leak into a new port');
+    assert.equal((await command('pre-reset', 1, fresh))?.ok, false);
+    const renewedA = webcrypto.randomUUID(), renewedB = webcrypto.randomUUID();
+    await report(1, 'new-document', renewedA, newEpoch, 2);
+    await report(2, 'two', renewedB, newEpoch, 2);
+    removed.emit(1);
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'selected tab removal must await real browser activation');
+    await report(2, 'two', renewedB, newEpoch, 3);
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'background playback report must not implicitly select an arbitrary tab');
+    assert.equal((await command('auto-fallback', 2, renewedB))?.ok, false);
+    assert.equal(playerCommands.length, 2);
+    activated.emit({ tabId: 2 });
+    assert.equal((await command('selected-after-removal', 2, renewedB))?.ok, true);
+    assert.equal(playerCommands.length, 3);
+  } finally { hold?.(); for (const timer of timers) clearTimeout(timer); }
+});
