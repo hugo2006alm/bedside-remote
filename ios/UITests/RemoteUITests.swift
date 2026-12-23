@@ -237,7 +237,18 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(trackpad.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(trackpad.frame.height, 85)
         openOption(app, "open-touch-bar")
-        XCTAssertTrue(app.navigationBars["Touch Bar"].exists)
+        // More dismisses before the next sheet is presented in onDismiss.
+        // Wait for the actual destination, not the outgoing sheet animation.
+        let touchBar = app.navigationBars["Touch Bar"]
+        XCTAssertTrue(touchBar.waitForExistence(timeout: 5))
+        let done = touchBar.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: touchBar)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+        XCTAssertTrue(trackpad.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(trackpad.frame.height, 85)
     }
 
     func testAppSelectorOpensAndClosesWithoutIssuingACommand() {
