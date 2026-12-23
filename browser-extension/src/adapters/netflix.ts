@@ -1,4 +1,4 @@
-import { DomAdapter, readyVideo, visible } from './player';
+import { confirmed, DomAdapter, readyVideo, visible } from './player';
 import type { Command } from '../protocol';
 
 function titleText(element: Element | null): string {
@@ -38,6 +38,104 @@ export class NetflixAdapter extends DomAdapter {
     const episodeTitle = titleText(player?.querySelector(this.selectors.title) ?? null);
     return { title: (episodeTitle || titleText(this.doc.querySelector(this.selectors.title)) || this.doc.title.replace(/\s*[-|]\s*Netflix$/, '').replace(/\s+/g, ' ').trim()).slice(0, 512) };
   }
+  private timeline(video: HTMLVideoElement): HTMLElement | undefined {
+    const player = video.closest(this.selectors.player);
+    if (!player) return undefined;
+    // Use only the watch player's visible, public timeline, not arbitrary
+    // sliders (e.g. volume), preview controls or Netflix player internals.
+    for (const selector of [
+      '[data-uia="timeline"] input[type="range"], input[type="range"][data-uia="timeline"]',
+      '[data-uia="timeline-bar"], [data-uia="timeline"] [role="slider"], [data-uia="timeline"][role="slider"]',
+      '[data-uia="timeline"]'
+    ]) {
+      const match = Array.from(player.querySelectorAll<HTMLElement>(selector)).find(element => {
+        if (!visible(element)) return false;
+        const bounds = element.getBoundingClientRect();
+        return bounds.width > 0 && bounds.height > 0;
+      });
+      if (match) return match;
+    }
+    return undefined;
+  }
+
+  private async seek(position?: number): Promise<void> {
+    const video = this.video();
+    if (!video || !this.state(false).capabilities.includes('seek') ||
+        typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
+      throw new Error('Seek is unavailable or the position is invalid.');
+    }
+    if (position > video.duration) throw new Error('Seek position exceeds video duration.');
+    const path = this.doc.location.pathname;
+    const duration = video.duration;
+    const wasPaused = video.paused;
+    const delta = Math.abs(position - video.currentTime);
+    const samePlayer = () => this.doc.location.pathname === path && video.isConnected &&
+      this.video() === video && Number.isFinite(video.duration) && position <= video.duration;
+    if (delta < 0.25 && !video.seeking) return;
+
+    // Keep the already working nearby seek path for playing video. Far jumps
+    // must use the visible timeline so Netflix can manage its own buffering
+    // and resume state instead of receiving a raw currentTime assignment.
+    if (!wasPaused && delta <= 12) {
+      await super.execute('seek', position);
+    } else {
+      let bar = this.timeline(video);
+      if (!bar) {
+        const rect = video.getBoundingClientRect();
+        video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
+          bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * 0.8
+        }));
+        await confirmed(() => !samePlayer() || !!this.timeline(video), 600);
+        bar = this.timeline(video);
+      }
+      if (!samePlayer()) throw new Error('Netflix changed the selected video before seeking.');
+      if (!bar) {
+        if (delta <= 12) await super.execute('seek', position);
+        else throw new Error('Netflix timeline is unavailable. Open the playback controls and try again.');
+      } else {
+        const fraction = position / duration;
+        const view = this.doc.defaultView!;
+        if (bar instanceof view.HTMLInputElement && bar.type === 'range') {
+          const min = bar.min === '' ? 0 : Number(bar.min);
+          const max = bar.max === '' ? 100 : Number(bar.max);
+          if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+            throw new Error('Netflix timeline has an invalid range.');
+          }
+          const value = String(min + fraction * (max - min));
+          const setter = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(bar, value);
+          else bar.value = value;
+          bar.dispatchEvent(new view.Event('input', { bubbles: true }));
+          bar.dispatchEvent(new view.Event('change', { bubbles: true }));
+        } else {
+          const rect = bar.getBoundingClientRect();
+          const x = rect.left + Math.min(rect.width - 0.5, Math.max(0.5, rect.width * fraction));
+          const y = rect.top + rect.height / 2;
+          const hit = this.doc.elementFromPoint?.(x, y);
+          const target = hit && bar.contains(hit) ? hit : bar;
+          const point = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
+          target.dispatchEvent(new view.MouseEvent('mousedown', { ...point, buttons: 1 }));
+          target.dispatchEvent(new view.MouseEvent('mouseup', { ...point, buttons: 0 }));
+          target.dispatchEvent(new view.MouseEvent('click', { ...point, buttons: 0 }));
+        }
+      }
+    }
+
+    // Do not retry a submitted seek or force playback. Wait for the selected
+    // video to reach the requested time, allowing ordinary long-seek buffering.
+    const started = Date.now();
+    const reached = await confirmed(() => {
+      if (!samePlayer() || video.error) throw new Error('Netflix changed or stopped the selected video while seeking.');
+      const elapsed = (Date.now() - started) / 1000;
+      const atTarget = video.currentTime >= position - 2 &&
+        video.currentTime <= position + 2 + (wasPaused ? 0 : elapsed);
+      if (!atTarget || video.seeking) return false;
+      if (wasPaused && !video.paused) video.pause();
+      return video.paused === wasPaused;
+    }, delta <= 12 && !wasPaused ? 2500 : 8000);
+    if (!reached) throw new Error('Netflix did not confirm the requested position. Check the timeline in the player.');
+  }
+
   private audioMenu(button: HTMLElement): HTMLElement | undefined {
     const controlled = button.getAttribute('aria-controls');
     const explicit = controlled ? this.doc.getElementById(controlled) : null;
@@ -56,6 +154,7 @@ export class NetflixAdapter extends DomAdapter {
     return false;
   }
   override async execute(command: Command, position?: number): Promise<void> {
+    if (command === 'seek') return this.seek(position);
     if (command === 'playPause' || command === 'fullscreen') {
       const video = this.video();
       const player = video?.closest(this.selectors.player);

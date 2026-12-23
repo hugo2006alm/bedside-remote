@@ -7,7 +7,7 @@ Practical reference for work outside the MVP. Listing an item is not evidence of
 - **Universal remote:** media/volume, D-pad/navigation with browser focus selection and Windows keyboard fallback, trackpad gestures and Android keyboard with Unicode.
 - **Connection/security:** discovery and manual connection, explicit pairing approval, encryption/authentication, reconnect, device management and revocation.
 - **YouTube in Zen/Firefox:** Android sharing, remote playback, synchronized editable queue, automatic advance when permitted, metadata and contextual controls.
-- **Netflix:** contextual player/progress, episode/intro/recap controls when available; stable audio/subtitle access if viable; universal fallback. The user approved an Edge companion for the Store PWA because Zen on Windows cannot provide its DRM playback. Live Store-app compatibility remains a validation requirement.
+- **Netflix:** contextual player/progress, episode/intro/recap controls when available; stable audio/subtitle access if viable; universal fallback. The user approved an Edge companion for the Store PWA because Zen on Windows cannot provide its DRM playback. Real pause and ±10-second controls confirmed; absolute timeline seek correction awaits live Store-app validation.
 - **Quality/distribution:** accessible polished native UI and motion, reduced motion, Windows tray agent, optional extension, tests, CI, installers, automatic releases and concise documentation. Signing credentials and physical validation are release dependencies, not future features.
 
 Required sensitivity adjustments and basic interaction feedback do not depend on advanced customization.

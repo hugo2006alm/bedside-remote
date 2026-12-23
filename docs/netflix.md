@@ -33,3 +33,30 @@ Fixtures cover available controls and observable state changes. Packaging checks
 Browser directional navigation keeps DOM focus on the selected control. When a Netflix contextual Play command resumes the same video, or a contextual fullscreen exit completes while that video is playing, the adapter now releases focus owned by Bedside navigation inside the player. It leaves user focus, paused playback and the audio/subtitle menu alone. This lets Netflix decide when to dismiss its controls through normal player behavior.
 
 The fixture reproduces retained extension focus and verifies its release. The cause of the persistent overlay in the live Edge/PWA session is still unconfirmed. Validate windowed and fullscreen playback with the physical pointer both over the controls and away from them, and compare Windows media keys with contextual commands. Check that intentional overlays remain usable. No styles or player internals are modified.
+
+## Absolute timeline seeking
+
+On December 23, 2026 the user confirmed real iPhone pause and 10-second
+seeking in the Edge Store app, but dragging to an arbitrary time could
+fail during playback or return a nonresponsive-player error while paused.
+The shared media adapter directly assigned `HTMLMediaElement.currentTime`
+for every seek and acknowledged without verifying the result. The content
+listener also awaited a state relay before acknowledging the command.
+
+Netflix now keeps the working nearby playing seek path and routes
+larger or paused seeks through the watch player's visible timeline
+(public DOM controls only). It waits for the selected video to reach the
+requested time, preserves pause state, and rejects unavailable controls,
+media errors, and replaced players without retrying a submitted jump.
+The Netflix seek response has a bounded 12-second transport budget,
+including up to eight seconds to confirm a long seek; ordinary commands
+keep their existing timeout. State publication cannot block the confirmed
+seek acknowledgement.
+
+Regression fixtures cover far jumps in both playback states, the native
+range and custom timeline, controls initially hidden, an unrelated volume
+slider, short seeks, playback state preservation, unavailable timelines,
+route changes and a stalled state relay. These are synthetic browser
+tests, not confirmation of the live Netflix timeline implementation.
+Re-test an arbitrary forward and backward jump while playing and paused
+in the real Edge Store app after the updated companion is installed.
