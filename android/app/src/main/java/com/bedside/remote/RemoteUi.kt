@@ -556,9 +556,6 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
                     Control(Icons.Rounded.SkipPrevious, "Previous media", state.connected) {
                         actions.media("previous")
                     }
-                    Control(Icons.Rounded.Replay10, "Seek backward", state.connected) {
-                        actions.media("seekBackward")
-                    }
                     Control(
                         Icons.Rounded.PlayArrow,
                         "Play or pause media",
@@ -566,9 +563,6 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
                         prominent = true,
                     ) {
                         actions.media("playPause")
-                    }
-                    Control(Icons.Rounded.Forward10, "Seek forward", state.connected) {
-                        actions.media("seekForward")
                     }
                     Control(Icons.Rounded.SkipNext, "Next media", state.connected) {
                         actions.media("next")

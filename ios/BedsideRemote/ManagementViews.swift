@@ -213,14 +213,10 @@ struct SettingsView: View {
                     Slider(value: $sensitivity, in: 0.5...3) { Text("Pointer sensitivity") }
                         .accessibilityValue(String(format: "%.1f×", sensitivity))
                     LabeledContent("Sensitivity", value: String(format: "%.1f×", sensitivity))
-                    Toggle(isOn: $invertVerticalScroll) {
-                        VStack(alignment: .leading) {
-                            Text("Invert vertical scroll")
-                            Text(invertVerticalScroll ? "Two fingers down scrolls down." : "Two fingers down scrolls up.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("invert-vertical-scroll")
+                    Toggle("Invert vertical scroll", isOn: $invertVerticalScroll)
+                        .accessibilityIdentifier("invert-vertical-scroll")
+                    Text(invertVerticalScroll ? "Two fingers down scrolls down." : "Two fingers down scrolls up.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Haptic feedback", isOn: $haptics)
                 }
                 Section("Help") { GuideLauncher(firstUse: false) }

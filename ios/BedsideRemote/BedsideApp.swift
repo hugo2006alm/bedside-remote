@@ -276,9 +276,7 @@ private struct RemoteView: View {
             Divider()
             HStack(spacing: 0) {
                 barCommand("Previous", "backward.end", "previous")
-                barCommand("Seek back", "gobackward.10", "seekBackward")
                 barCommand("Play or pause", "playpause.fill", "playPause")
-                barCommand("Seek forward", "goforward.10", "seekForward")
                 barCommand("Next", "forward.end", "next")
             }
             Divider()
@@ -345,10 +343,6 @@ private struct RemoteView: View {
                     icon("Play or pause", "playpause") { media("playPause") }
                     icon("Next", "forward.end") { media("next") }
                 }.buttonStyle(.bordered)
-                HStack {
-                    icon("Seek back", "gobackward.10") { media("seekBackward") }
-                    icon("Seek forward", "goforward.10") { media("seekForward") }
-                }
                 Divider()
                 Text("Volume").font(.headline)
                 HStack {
