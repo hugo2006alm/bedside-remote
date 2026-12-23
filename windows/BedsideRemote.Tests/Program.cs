@@ -117,6 +117,18 @@ var native = """{"version":1,"type":"browser.state","activeTabId":1,"tabs":[{"pl
 Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(native)).GetProperty("tabs").GetArrayLength() == 1, "Native player state");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("\"seek\"", "\"shell\"", StringComparison.Ordinal))), "Native action allowlist");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("\"duration\":60", "\"duration\":-1", StringComparison.Ordinal))), "Negative duration");
+const string routeId = "11111111-2222-4333-8444-555555555555";
+Check(Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command = "seek", position = 1.0 })).Action == "browser.commandFor", "Guarded seek has exact target and position.");
+Check(Parse("browser.navigateFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, key = "right" })).Action == "browser.navigateFor", "Guarded navigation accepted.");
+Reject(() => Parse("browser.commandFor", "{\"sessionId\":\"test:1\",\"command\":\"playPause\"}"), "Guarded route required");
+Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command = "openYoutube" })), "Guarded tab launch forbidden");
+Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command = "playPause", routeId })), "Legacy envelope rejects route field");
+Reject(() => Parse("browser.navigateFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId = "invalid", key = "right" })), "Route UUID format");
+var routedState = native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal).Replace("\"tabId\":1", "\"tabId\":1,\"routeId\":\"" + routeId + "\"", StringComparison.Ordinal);
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState)).GetProperty("tabs")[0].GetProperty("routeId").GetString() == routeId, "Routed state exact route");
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("routeId").ValueKind == JsonValueKind.Null, "Unknown route explicit null");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal))), "Routed state requires route field");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("browser.routedState", "browser.state", StringComparison.Ordinal))), "Legacy state shape unchanged");
 Console.WriteLine($"PASS: {passed} Windows core checks. No desktop input was injected.");
 
 sealed class TestClock : TimeProvider
