@@ -136,3 +136,75 @@ test('player command acknowledgement is independent of a stalled state snapshot'
     assert.equal(reports, 2);
   } finally { dom.window.close(); }
 });
+
+test('guarded content rejects stale media, source, SPA route and BFCache targets and stops multi-step mutations', async () => {
+  const dom = new JSDOM('<div data-uia="watch-video"><video></video><div data-uia="timeline-bar"></div></div>', {
+    url: 'https://www.netflix.com/watch/12345', runScripts: 'outside-only'
+  });
+  const out: Record<string, unknown>[] = [];
+  let listen!: (message: unknown) => Promise<{ ok: boolean; routeId?: string }>;
+  let plays = 0, pauses = 0, privateSource = 'blob:private-source-A';
+  function ready(video: HTMLVideoElement) {
+    let paused = true;
+    Object.defineProperties(video, {
+      getClientRects: { value: () => [{ width: 10, height: 10 }] }, readyState: { value: 4 },
+      duration: { value: 120 }, paused: { get: () => paused }, currentSrc: { get: () => privateSource },
+      seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+      play: { value: async () => { plays++; paused = false; } }, pause: { value: () => { pauses++; paused = true; } }
+    });
+  }
+  let video = dom.window.document.querySelector('video')!;
+  ready(video);
+  const bar = dom.window.document.querySelector<HTMLElement>('[data-uia="timeline-bar"]')!;
+  Object.defineProperties(bar, {
+    getClientRects: { value: () => [{ width: 120, height: 10 }] },
+    getBoundingClientRect: { value: () => ({ left: 20, top: 50, width: 120, height: 10 }) }
+  });
+  Object.assign(dom.window, {
+    browser: { runtime: {
+      sendMessage: async (message: Record<string, unknown>) => { out.push(message); return { ok: true }; },
+      onMessage: { addListener: (handler: typeof listen) => { listen = handler; } }
+    } },
+    setInterval: () => 1, clearInterval: () => {}
+  });
+  const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+  const epoch = '11111111-2222-4333-8444-555555555555';
+  const reset = () => listen({ type: 'player.routeReset', epoch });
+  const identity = () => listen({ type: 'player.identity' });
+  const route = async () => (await identity()).routeId!;
+  const command = (expectedRouteId: string, name = 'playPause', position?: number) =>
+    listen({ type: 'player.command', command: { version: 1, type: 'browser.routedCommand', id: 'fixture', tabId: 1, expectedRouteId, command: name, ...(position === undefined ? {} : { position }) } });
+  try {
+    dom.window.eval(bundle.outputFiles[0]!.text);
+    assert.equal(out[0]!.routeId, undefined, 'legacy state until opt-in');
+    await reset();
+    const old = await route();
+    assert.ok(old); assert.equal((await command(old)).ok, true); assert.equal(plays, 1);
+    assert.equal((await route()), old, 'ordinary playback must not rotate');
+    privateSource = 'blob:private-source-B';
+    assert.equal((await command(old)).ok, false); assert.equal(pauses, 0);
+    const sourceChanged = await route(); assert.notEqual(sourceChanged, old);
+    const replacement = dom.window.document.createElement('video'); ready(replacement); video.replaceWith(replacement); video = replacement;
+    assert.equal((await command(sourceChanged)).ok, false); assert.equal(plays, 1);
+    const replaced = await route();
+    dom.window.history.pushState({}, '', '/watch/67890');
+    assert.equal((await command(replaced)).ok, false);
+    const spa = await route();
+    let downs = 0, ups = 0, clicks = 0;
+    bar.onmousedown = () => { downs++; privateSource = 'blob:private-source-C'; };
+    bar.onmouseup = () => { ups++; };
+    bar.onclick = () => { clicks++; };
+    assert.equal((await command(spa, 'seek', 80)).ok, false);
+    assert.equal(downs, 1); assert.equal(ups, 0); assert.equal(clicks, 0, 'replacement during multi-step seek must not receive later mutation');
+    const beforeHide = await route();
+    dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pagehide'));
+    assert.equal((await command(beforeHide)).ok, false);
+    dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true }));
+    assert.notEqual(await route(), beforeHide);
+    assert.equal((await command(beforeHide)).ok, false);
+    await listen({ type: 'player.routeReset', epoch: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
+    const newRoute = await route();
+    assert.notEqual(newRoute, beforeHide);
+    assert.equal(JSON.stringify(out).includes('blob:private-source'), false, 'never emit private source');
+  } finally { dom.window.close(); }
+});

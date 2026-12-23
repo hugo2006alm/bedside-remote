@@ -32,17 +32,18 @@ export class YoutubeAdapter extends DomAdapter {
     // Canonical public thumbnail; never forward arbitrary image URLs or page tokens.
     return { title, ...(videoId ? { videoId, thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` } : {}), ...(channel ? { channel } : {}) };
   }
-  override async execute(command: Parameters<DomAdapter['execute']>[0], position?: number) {
+  override async execute(command: Parameters<DomAdapter['execute']>[0], position?: number, guard: () => void = () => {}) {
+    guard();
     if (command === 'subtitles') {
       const button = this.video() ? this.button(command) : null;
       if (!button) throw new Error('Subtitles are unavailable for this video.');
       const before = button.getAttribute('aria-pressed');
       if (before !== 'true' && before !== 'false') throw new Error('The player did not expose a subtitle state.');
-      button.click();
-      if (!await confirmed(() => this.button(command)?.getAttribute('aria-pressed') === (before === 'true' ? 'false' : 'true')))
+      guard(); button.click();
+      if (!await confirmed(() => { guard(); return this.button(command)?.getAttribute('aria-pressed') === (before === 'true' ? 'false' : 'true'); }))
         throw new Error('The player did not confirm subtitle changes.');
       return;
     }
-    await super.execute(command, position);
+    await super.execute(command, position, guard);
   }
 }

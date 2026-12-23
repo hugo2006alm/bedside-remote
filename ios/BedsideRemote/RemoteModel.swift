@@ -8,7 +8,116 @@ final class RemoteModel {
     private(set) var computers: [Computer] = []
     private(set) var snapshot: Snapshot?
     private(set) var catalog: Catalog?
+    private(set) var foregroundApp: DeskFocus?
     private(set) var connected = false
+    private(set) var browserBinding: BrowserBinding?
+    private(set) var guardedPlayback: Snapshot.Playback?
+    private var browserFreshUntil = ContinuousClock.now
+    private var browserMode: BrowserMode = .unknown
+    private enum BrowserMode { case unknown, legacy, guarded }
+    @ObservationIgnored private var browserVisible = false
+    @ObservationIgnored private var selectingBrowser = false
+    @ObservationIgnored private var expectedBrowserSelection: String?
+    @ObservationIgnored private var browserExpiry: Task<Void, Never>?
+    @ObservationIgnored private var browserTask: Task<Void, Never>?
+    @ObservationIgnored private var browserPollRevision = UUID()
+
+    var browserPlayback: Snapshot.Playback? {
+        browserMode == .guarded ? guardedPlayback : snapshot?.playback
+    }
+
+    private func clearBrowser() {
+        browserExpiry?.cancel()
+        browserExpiry = nil
+        browserBinding = nil
+        guardedPlayback = nil
+        browserFreshUntil = .now
+    }
+
+    private func refreshLegacyBrowser() {
+        guard browserMode == .legacy else { return }
+        guard browserVisible, connected, !selectingBrowser, let session = snapshot?.activeSessionId,
+              expectedBrowserSelection == nil || expectedBrowserSelection == session else { clearBrowser(); return }
+        expectedBrowserSelection = nil
+        if browserBinding?.sessionId != session || browserBinding?.routeId != nil {
+            browserBinding = BrowserBinding(revision: UUID(), sessionId: session, routeId: nil)
+        }
+    }
+
+    private func currentBrowser(_ binding: BrowserBinding) -> Bool {
+        guard browserMode != .unknown else { return false }
+        return binding.admits(current: browserBinding, selectedSession: snapshot?.activeSessionId,
+                              guarded: browserMode == .guarded, fresh: ContinuousClock.now < browserFreshUntil,
+                              visibleAndConnected: connected && browserVisible && !selectingBrowser)
+    }
+
+    func setBrowserVisible(_ visible: Bool) {
+        guard visible != browserVisible else { return }
+        browserVisible = visible
+        if visible { refreshLegacyBrowser(); startBrowserPoll() }
+        else { stopBrowserPoll() }
+    }
+
+    private func stopBrowserPoll() {
+        browserPollRevision = UUID()
+        browserTask?.cancel()
+        browserTask = nil
+        clearBrowser()
+    }
+
+    private func startBrowserPoll() {
+        guard !isPreview, active, connected, browserVisible, browserMode == .guarded,
+              !selectingBrowser, let selected = snapshot?.activeSessionId,
+              expectedBrowserSelection == nil || expectedBrowserSelection == selected,
+              browserTask == nil, let computer = current else { return }
+        expectedBrowserSelection = nil
+        let generation = self.generation
+        let revision = browserPollRevision
+        browserTask = Task { [weak self] in
+            let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 3)
+            defer { session.invalidateAndCancel() }
+            var req = URLRequest(url: computer.endpoint.url("https", "/browser/target/v1"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+            req.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
+            req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            while !Task.isCancelled {
+                let sampledAt = ContinuousClock.now
+                let target: BrowserTarget?
+                do {
+                    let (bytes, response) = try await session.bytes(for: req)
+                    defer { bytes.task.cancel() }
+                    guard (response as? HTTPURLResponse)?.statusCode == 200,
+                          response.expectedContentLength <= 4096 else { throw BrowserTargetError.invalid }
+                    var data = Data()
+                    for try await byte in bytes {
+                        guard data.count < 4096 else { throw BrowserTargetError.invalid }
+                        data.append(byte)
+                    }
+                    target = try BrowserTarget.decode(data)
+                } catch { target = nil }
+                guard let self, !Task.isCancelled, self.generation == generation,
+                      self.browserPollRevision == revision, self.browserVisible, self.connected else { return }
+                if let target, target.matches(selectedSession: self.snapshot?.activeSessionId, selectedPlayback: self.snapshot?.playback),
+                   ContinuousClock.now < sampledAt + .seconds(3) {
+                    if self.browserBinding?.sessionId != target.sessionId || self.browserBinding?.routeId != target.routeId {
+                        self.browserBinding = BrowserBinding(revision: UUID(), sessionId: target.sessionId, routeId: target.routeId)
+                    }
+                    self.guardedPlayback = target.playback
+                    self.browserFreshUntil = sampledAt + .seconds(3)
+                    self.browserExpiry?.cancel()
+                    let deadline = self.browserFreshUntil
+                    self.browserExpiry = Task { [weak self] in
+                        do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+                        guard let self, self.generation == generation, self.browserPollRevision == revision,
+                              self.browserFreshUntil == deadline else { return }
+                        self.clearBrowser()
+                    }
+                } else { self.clearBrowser() }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                // A slow next response must not leave the previous sample actionable.
+                if ContinuousClock.now >= self.browserFreshUntil { self.clearBrowser() }
+            }
+        }
+    }
     private(set) var pairing = false
     private(set) var selectedID: String?
     private(set) var checkingComputers = false
@@ -18,6 +127,9 @@ final class RemoteModel {
     private(set) var pendingActions: Set<String> = []
 
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var deskVisible = false
+    @ObservationIgnored private var focusTask: Task<Void, Never>?
+    @ObservationIgnored private var focusLease = UUID()
     @ObservationIgnored private var connection: Task<Void, Never>?
     @ObservationIgnored private var computerCheck: Task<Void, Never>?
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
@@ -32,12 +144,14 @@ final class RemoteModel {
         var action: String
         var payload: [String: Any]
         var id: String
+        var browser: BrowserBinding? = nil
     }
 
     private struct Pending {
         let action: String
         let timeout: Task<Void, Never>
         let accepted: (() -> Void)?
+        let browser: BrowserBinding?
     }
 
     init() {
@@ -99,9 +213,12 @@ final class RemoteModel {
         let player = Snapshot.Playback(platform: platform, title: title, paused: false,
                                        position: 318, duration: 1200, capabilities: capabilities, error: nil)
         let queue = youtube ? [Snapshot.QueueItem(entryId: "next", title: "Night walks")] : []
+        browserMode = .legacy
+        browserVisible = true
         snapshot = Snapshot(version: 1, type: "state", activeSessionId: "preview:1",
                             sessions: [.init(sessionId: "preview:1", title: title)],
                             playback: player, queue: queue, currentEntryId: nil)
+        refreshLegacyBrowser()
     }
     #endif
 
@@ -289,22 +406,43 @@ final class RemoteModel {
         return error.localizedDescription
     }
 
+    private func readCatalog(_ computer: Computer) async throws -> (Catalog?, BrowserMode) {
+        let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 5)
+        defer { session.invalidateAndCancel() }
+        var apps = URLRequest(url: computer.endpoint.url("https", "/apps"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        apps.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
+        apps.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        do {
+            let (bytes, response) = try await session.bytes(for: apps)
+            defer { bytes.task.cancel() }
+            switch (response as? HTTPURLResponse)?.statusCode {
+            case 401: throw RemoteError.revoked
+            case 404: return (nil, .legacy)
+            case 200: guard response.expectedContentLength <= 65536 else { return (nil, .unknown) }
+            default: return (nil, .unknown)
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 65536 else { return (nil, .unknown) }
+                data.append(byte)
+            }
+            let value = try Catalog.decode(data)
+            return (value, value.controls.contains("guardedBrowserV1") ? .guarded : .legacy)
+        } catch {
+            if (error as? RemoteError) == .revoked { throw error }
+            try Task.checkCancellation()
+            return (nil, .unknown)
+        }
+    }
+
     private func connect(_ computer: Computer, generation id: UUID) async throws {
+        let outcome = try await readCatalog(computer)
+        try Task.checkCancellation()
+        guard generation == id else { throw CancellationError() }
+        catalog = outcome.0
+        browserMode = outcome.1
         let session = PinnedDelegate.session(pin: computer.pin)
         defer { session.invalidateAndCancel() }
-        var apps = URLRequest(url: computer.endpoint.url("https", "/apps"), timeoutInterval: 5)
-        apps.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: apps)
-        guard generation == id else { throw CancellationError() }
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case 401: throw RemoteError.revoked
-        case 404: catalog = nil
-        case 200:
-            let result = try JSONDecoder().decode(Catalog.self, from: data)
-            guard result.version == 1 else { throw RemoteError.invalidResponse }
-            catalog = result
-        default: throw RemoteError.invalidResponse
-        }
 
         var request = URLRequest(url: computer.endpoint.url("wss", "/ws"))
         request.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
@@ -328,9 +466,17 @@ final class RemoteModel {
             switch type {
             case "state":
                 guard Set(fields.keys) == ["version", "type", "deviceName", "extensionConnected", "activeSessionId", "sessions", "playback", "queue", "currentEntryId"] else { throw RemoteError.invalidResponse }
-                snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+                let next = try JSONDecoder().decode(Snapshot.self, from: data)
+                if snapshot?.activeSessionId != next.activeSessionId || snapshot?.playback?.tabId != next.playback?.tabId ||
+                    snapshot?.playback?.platform != next.playback?.platform || (browserMode == .legacy && snapshot?.playback?.videoId != next.playback?.videoId) {
+                    stopBrowserPoll()
+                }
+                snapshot = next
                 if !connected { message = nil }
                 connected = true
+                startFocusIfNeeded()
+                refreshLegacyBrowser()
+                startBrowserPoll()
                 connectionFailed = false
             case "ack":
                 guard Set(fields.keys).isSubset(of: ["version", "type", "id", "ok", "error"]) else { throw RemoteError.invalidResponse }
@@ -341,8 +487,58 @@ final class RemoteModel {
         }
     }
 
+    func setDeskVisible(_ visible: Bool) {
+        guard deskVisible != visible else { return }
+        deskVisible = visible
+        if visible { startFocusIfNeeded() } else { stopFocus() }
+    }
+
+    private func stopFocus() {
+        focusLease = UUID()
+        focusTask?.cancel()
+        focusTask = nil
+        foregroundApp = nil
+    }
+
+    private func startFocusIfNeeded() {
+        guard !isPreview, active, connected, deskVisible, focusTask == nil, let computer = current else { return }
+        let lease = focusLease
+        let connectionID = generation
+        focusTask = Task { [weak self] in
+            let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 3)
+            defer { session.invalidateAndCancel() }
+            var req = URLRequest(url: computer.endpoint.url("https", "/context/v1"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+            req.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
+            await FocusRead.poll(read: {
+                let (bytes, response) = try await session.bytes(for: req)
+                defer { bytes.task.cancel() }
+                guard let http = response as? HTTPURLResponse else { return .retry }
+                if http.statusCode != 200 { return FocusRead.decode(Data(), status: http.statusCode) }
+                guard response.expectedContentLength <= 4096 else { return .retry }
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < 4096 else { return .retry }
+                    data.append(byte)
+                }
+                return FocusRead.decode(data, status: http.statusCode)
+            }, valid: {
+                guard let self else { return false }
+                return self.focusLease == lease && self.generation == connectionID &&
+                    self.deskVisible && self.active && self.connected && self.selectedID == computer.id
+            }, publish: { [weak self] value in
+                if self?.foregroundApp != value { self?.foregroundApp = value }
+            })
+        }
+    }
+
     private func disconnect() {
         generation = UUID()
+        stopBrowserPoll()
+        browserMode = .unknown
+        selectingBrowser = false
+        expectedBrowserSelection = nil
+        stopFocus()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         connected = false
@@ -356,7 +552,25 @@ final class RemoteModel {
         pendingActions.removeAll()
     }
 
-    func send(_ action: String, _ payload: [String: Any] = [:], accepted: (() -> Void)? = nil) {
+    private func validBrowserCommand(_ action: String, payload: [String: Any], binding: BrowserBinding?) -> Bool {
+        guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String) else { return false }
+        guard ["browser.command", "browser.commandFor", "browser.navigate", "browser.navigateFor"].contains(action) else { return true }
+        guard let binding, currentBrowser(binding) else { return false }
+        if let route = binding.routeId {
+            guard action.hasSuffix("For"), payload["routeId"] as? String == route,
+                  payload["sessionId"] as? String == binding.sessionId else { return false }
+        } else if action.hasSuffix("For") { return false }
+        if action.hasPrefix("browser.command") {
+            guard let command = payload["command"] as? String,
+                  browserPlayback?.capabilities.contains(command) == true else { return false }
+        } else {
+            guard let key = payload["key"] as? String, ["up", "down", "left", "right", "enter", "escape"].contains(key) else { return false }
+        }
+        return true
+    }
+
+    func send(_ action: String, _ payload: [String: Any] = [:], browser: BrowserBinding? = nil, accepted: (() -> Void)? = nil) {
+        guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String) else { return }
         #if DEBUG && targetEnvironment(simulator)
         if preview && CommandLine.arguments.contains("--capture-input") {
             guard connected else { return }
@@ -370,6 +584,8 @@ final class RemoteModel {
         }
         #endif
         guard connected, socket != nil else { return }
+        guard validBrowserCommand(action, payload: payload, binding: browser) else { return }
+        if action == "browser.select" && selectingBrowser { return }
         let id = UUID().uuidString.lowercased()
         let isMotion = action == "input.pointer" || action == "input.scroll" ||
             action == "input.drag" && payload["phase"] as? String == "move"
@@ -390,6 +606,11 @@ final class RemoteModel {
         }
         let dragEnd = action == "input.drag" && payload["phase"] as? String == "end"
         guard outgoing.count < 64 || dragEnd else { return }
+        if action == "browser.select" {
+            selectingBrowser = true
+            expectedBrowserSelection = payload["sessionId"] as? String
+            stopBrowserPoll()
+        }
         if !isMotion {
             if accepted != nil && pendingActions.contains(action) { return }
             if accepted != nil { pendingActions.insert(action) }
@@ -398,9 +619,9 @@ final class RemoteModel {
                 try? await Task.sleep(for: .seconds(seconds))
                 if !Task.isCancelled { finish(id, error: "Windows did not acknowledge the command.") }
             }
-            pending[id] = Pending(action: action, timeout: timeout, accepted: accepted)
+            pending[id] = Pending(action: action, timeout: timeout, accepted: accepted, browser: browser)
         }
-        outgoing.append(Outgoing(action: action, payload: payload, id: id))
+        outgoing.append(Outgoing(action: action, payload: payload, id: id, browser: browser))
         guard !sending else { return }
         sending = true
         let currentGeneration = generation
@@ -410,6 +631,14 @@ final class RemoteModel {
     private func flush(generation id: UUID) async {
         while generation == id, let socket, !outgoing.isEmpty {
             let command = outgoing.removeFirst()
+            if !BrowserWireAdmission.allowsDispatch(command.action, pending: pending[command.id] != nil) ||
+                !validBrowserCommand(command.action, payload: command.payload, binding: command.browser) {
+                if let item = pending.removeValue(forKey: command.id) {
+                    item.timeout.cancel()
+                    if item.accepted != nil { pendingActions.remove(item.action) }
+                }
+                continue
+            }
             sequence += 1
             do {
                 let data = try JSONSerialization.data(withJSONObject: ["version": 1, "type": "command",
@@ -430,13 +659,31 @@ final class RemoteModel {
         guard let item = pending.removeValue(forKey: id) else { return }
         item.timeout.cancel()
         if item.accepted != nil { pendingActions.remove(item.action) }
+        if item.action == "browser.select" {
+            selectingBrowser = false
+            // A timeout may leave selection uncertain; require fresh endpoint/next socket state.
+            if browserMode == .guarded { startBrowserPoll() }
+            else if error == nil { refreshLegacyBrowser() }
+        }
+        if let browser = item.browser, !currentBrowser(browser) { return }
         if let error { message = error } else { item.accepted?() }
     }
 
-    func browser(_ command: String, position: Double? = nil) {
-        guard snapshot?.playback?.capabilities.contains(command) == true else { return }
+    func browser(_ command: String, position: Double? = nil, binding: BrowserBinding?) {
+        guard let binding, currentBrowser(binding), browserPlayback?.capabilities.contains(command) == true else { return }
         var payload: [String: Any] = ["command": command]
         if let position { payload["position"] = position }
-        send("browser.command", payload)
+        if let route = binding.routeId {
+            payload["sessionId"] = binding.sessionId
+            payload["routeId"] = route
+            send("browser.commandFor", payload, browser: binding)
+        } else { send("browser.command", payload, browser: binding) }
+    }
+
+    func browserNavigate(_ key: String, binding: BrowserBinding?) {
+        guard let binding, currentBrowser(binding) else { return }
+        if let route = binding.routeId {
+            send("browser.navigateFor", ["sessionId": binding.sessionId, "routeId": route, "key": key], browser: binding)
+        } else { send("browser.navigate", ["key": key], browser: binding) }
     }
 }

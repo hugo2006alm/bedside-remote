@@ -21,7 +21,8 @@ export interface Playback {
 export type PlayerState = Omit<Playback, 'tabId'>;
 export interface NativeCommand {
   version: 1;
-  type: 'browser.command';
+  type: 'browser.command' | 'browser.routedCommand';
+  expectedRouteId?: string;
   id: string;
   tabId?: number;
   command: Command | NavigationCommand | 'openYoutube' | 'selectTab';
@@ -35,11 +36,18 @@ export function object(value: unknown): value is Record<string, unknown> {
 export function onlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   return Object.keys(value).every(key => keys.includes(key));
 }
+export function isRouteId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value) && value !== '00000000-0000-0000-0000-000000000000';
+}
 export function parseNativeCommand(value: unknown): NativeCommand {
-  if (!object(value) || !onlyKeys(value, ['version', 'type', 'id', 'tabId', 'command', 'position', 'url']) ||
-      value.version !== 1 || value.type !== 'browser.command' || typeof value.id !== 'string' || !value.id || value.id.length > 128 ||
+  if (!object(value) || !onlyKeys(value, value.type === 'browser.routedCommand'
+      ? ['version', 'type', 'id', 'tabId', 'command', 'position', 'expectedRouteId']
+      : ['version', 'type', 'id', 'tabId', 'command', 'position', 'url']) ||
+      value.version !== 1 || !['browser.command', 'browser.routedCommand'].includes(value.type as string) || typeof value.id !== 'string' || !value.id || value.id.length > 128 ||
       (value.tabId !== undefined && (!Number.isSafeInteger(value.tabId) || (value.tabId as number) < 0)) ||
       typeof value.command !== 'string' || ![...COMMANDS, ...NAVIGATION, 'openYoutube', 'selectTab'].includes(value.command)) throw new Error('Invalid browser command.');
+  if (value.type === 'browser.routedCommand' &&
+      (!isRouteId(value.expectedRouteId) || value.tabId === undefined || value.command === 'selectTab' || value.command === 'openYoutube')) throw new Error('Invalid guarded route.');
   if (value.command === 'selectTab' && value.tabId === undefined) throw new Error('Tab selection requires a tab ID.');
   if (isNavigation(value.command) && value.tabId === undefined) throw new Error('Navigation requires an explicit tab ID.');
   if (value.command === 'seek') {
