@@ -28,6 +28,7 @@ data class AppState(
     val status: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val remote: RemoteState = RemoteState(),
     val catalog: AgentCatalog = AgentCatalog(),
+    val browserControl: BrowserControlState = BrowserControlState(),
     val error: String? = null,
     val notice: String? = null,
     val pairing: Boolean = false,
@@ -79,6 +80,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             },
+            onBrowser = { browser -> mutableState.update { it.copy(browserControl = browser) } },
             onFocus = { hint -> mutableState.update { it.copy(foregroundHint = hint) } },
             onState = { remote -> mutableState.update { it.copy(remote = remote) } },
             onCatalog = { catalog -> mutableState.update { it.copy(catalog = catalog) } },
@@ -343,6 +345,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setFocusVisible(visible: Boolean) = transport.setFocusVisible(visible)
 
+    fun setBrowserVisible(visible: Boolean) = transport.setBrowserVisible(visible)
+
     fun cancelPairing() {
         pairingJob?.cancel()
         mutableState.update { it.copy(pairing = false, notice = null) }
@@ -400,10 +404,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         command("input.key", "key" to JsonPrimitive(key))
     }
 
-    fun navigate(key: String) {
-        if (mutableState.value.remote.activeSessionId != null)
-            command("browser.navigate", "key" to JsonPrimitive(key))
-        else desktopNavigate(key)
+    fun navigate(binding: BrowserBinding?, key: String) {
+        transport.sendBrowser(binding, key, null, navigation = true)
     }
 
     fun desktopNavigate(key: String) {
@@ -435,18 +437,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         this.command("media.command", "command" to JsonPrimitive(command))
     }
 
-    fun browser(command: String, position: Double? = null) {
-        if (command !in (mutableState.value.remote.playback?.capabilities ?: emptyList())) {
-            showError("This browser action is unavailable. Use the universal remote.")
-            return
-        }
-        if (position != null)
-            this.command(
-                "browser.command",
-                "command" to JsonPrimitive(command),
-                "position" to JsonPrimitive(position.coerceAtLeast(0.0)),
-            )
-        else this.command("browser.command", "command" to JsonPrimitive(command))
+    fun browser(binding: BrowserBinding?, command: String, position: Double?) {
+        transport.sendBrowser(binding, command, position)
     }
 
     fun session(id: String) {

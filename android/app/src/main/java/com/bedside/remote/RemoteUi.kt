@@ -57,14 +57,15 @@ import kotlinx.coroutines.launch
 
 data class RemoteActions(
     val focusVisible: (Boolean) -> Unit = {},
+    val browserVisible: (Boolean) -> Unit = {},
     val key: (String) -> Unit = {},
     val stroke: (String, List<String>) -> Unit = { _, _ -> },
-    val navigate: (String) -> Unit = key,
+    val navigate: (BrowserBinding?, String) -> Unit = { _, _ -> },
     val desktopNavigate: (String) -> Unit = key,
     val launchApp: (String) -> Unit = {},
     val drag: (String, Float, Float) -> Unit = { _, _, _ -> },
     val media: (String) -> Unit = {},
-    val browser: (String, Double?) -> Unit = { _, _ -> },
+    val browser: (BrowserBinding?, String, Double?) -> Unit = { _, _, _ -> },
     val session: (String) -> Unit = {},
     val textForComputer: (String, String) -> String? = { _, _ -> null },
     val pointer: (Float, Float) -> Unit = { _, _ -> },
@@ -95,6 +96,7 @@ fun BedsideApp(state: AppState, model: RemoteViewModel) {
         remember(model, device) {
             RemoteActions(
                 focusVisible = model::setFocusVisible,
+                browserVisible = model::setBrowserVisible,
                 key = model::key,
                 stroke = model::stroke,
                 navigate = model::navigate,
@@ -214,6 +216,17 @@ fun RemoteContent(
     androidx.lifecycle.compose.LifecycleResumeEffect(actions.focusVisible, showFocus) {
         actions.focusVisible(showFocus)
         onPauseOrDispose { actions.focusVisible(false) }
+    }
+    val showBrowser =
+        screen == Screen.REMOTE &&
+            !keyboard &&
+            !settings &&
+            !guide &&
+            !shareVisible &&
+            release == null
+    androidx.lifecycle.compose.LifecycleResumeEffect(actions.browserVisible, showBrowser) {
+        actions.browserVisible(showBrowser)
+        onPauseOrDispose { actions.browserVisible(false) }
     }
     LaunchedEffect(chooseComputer) {
         if (chooseComputer && screen == Screen.REMOTE) screen = Screen.DEVICES
@@ -490,7 +503,7 @@ private fun RemoteScreen(state: AppState, actions: RemoteActions, onKeyboard: ()
 @Composable
 private fun SecondaryControls(state: AppState, actions: RemoteActions) {
     var browserNavigation by rememberSaveable { mutableStateOf(false) }
-    val hasBrowserTarget = state.remote.activeSessionId != null
+    val hasBrowserTarget = state.browserControl.binding != null
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -515,10 +528,14 @@ private fun SecondaryControls(state: AppState, actions: RemoteActions) {
                 )
             }
         }
-        DPad(
-            state.connected && (!browserNavigation || hasBrowserTarget),
-            if (browserNavigation) actions.navigate else actions.desktopNavigate,
-        )
+        key(if (browserNavigation) state.browserControl.binding else null) {
+            DPad(
+                state.connected && (!browserNavigation || hasBrowserTarget),
+                if (browserNavigation)
+                    ({ key -> actions.navigate(state.browserControl.binding, key) })
+                else actions.desktopNavigate,
+            )
+        }
         TextButton(onClick = { actions.key("home") }, enabled = state.connected) {
             Text("Windows Start")
         }
@@ -736,7 +753,10 @@ private fun Control(
 
 @Composable
 internal fun PlaybackPanel(state: AppState, actions: RemoteActions) {
-    val playback = state.remote.playback
+    val binding = state.browserControl.binding
+    val enabled = state.connected && binding != null
+    val playback =
+        if (state.browserControl.guarded) state.browserControl.playback else state.remote.playback
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -777,150 +797,173 @@ internal fun PlaybackPanel(state: AppState, actions: RemoteActions) {
             }
         }
         if (!state.remote.extensionConnected || playback == null) return
-        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                if (playback.duration > 0) {
-                    var seeking by
-                        remember(
-                            state.remote.activeSessionId,
-                            playback.tabId,
-                            playback.videoId,
-                            playback.title,
-                        ) {
-                            mutableStateOf<Float?>(null)
-                        }
-                    Slider(
-                        value =
-                            seeking
-                                ?: playback.position
-                                    .toFloat()
-                                    .coerceIn(0f, playback.duration.toFloat()),
-                        onValueChange = { seeking = it },
-                        onValueChangeFinished = {
-                            seeking?.let { actions.browser("seek", it.toDouble()) }
-                            seeking = null
-                        },
-                        valueRange = 0f..playback.duration.toFloat(),
-                        enabled = state.connected && "seek" in playback.capabilities,
-                        modifier = Modifier.semantics { contentDescription = "Playback position" },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            timeLabel(seeking?.toDouble() ?: playback.position),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            timeLabel(playback.duration),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                } else
-                    Text("Live or duration unavailable", style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    if ("seek" in playback.capabilities)
-                        Control(
-                            Icons.Rounded.Replay10,
-                            "Browser back 10 seconds",
-                            state.connected,
-                        ) {
-                            actions.browser("seek", (playback.position - 10).coerceAtLeast(0.0))
-                        }
-                    if ("playPause" in playback.capabilities)
-                        Control(
-                            if (playback.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            if (playback.paused) "Play browser" else "Pause browser",
-                            state.connected,
-                            prominent = true,
-                        ) {
-                            actions.browser("playPause", null)
-                        }
-                    if ("seek" in playback.capabilities)
-                        Control(
-                            Icons.Rounded.Forward10,
-                            "Browser forward 10 seconds",
-                            state.connected,
-                        ) {
-                            actions.browser(
-                                "seek",
-                                (playback.position + 10).coerceAtMost(
-                                    if (playback.duration > 0) playback.duration
-                                    else Double.MAX_VALUE
-                                ),
-                            )
-                        }
-                    if ("fullscreen" in playback.capabilities)
-                        Control(Icons.Rounded.Fullscreen, "Toggle fullscreen", state.connected) {
-                            actions.browser("fullscreen", null)
-                        }
-                }
-                val contextualActions = buildList {
-                    add("skipIntro" to "Skip intro")
-                    add("skipRecap" to "Skip recap")
-                    add("nextEpisode" to "Next episode")
-                    if (playback.platform == "netflix") {
-                        if (
-                            "audio" in playback.capabilities || "subtitles" in playback.capabilities
-                        )
-                            add(
-                                (if ("audio" in playback.capabilities) "audio" else "subtitles") to
-                                    "Audio & subtitles"
-                            )
-                    } else {
-                        add("subtitles" to "Subtitles")
-                        add("audio" to "Audio")
-                    }
-                }
-                val available = contextualActions.filter { it.first in playback.capabilities }
-                if (available.isNotEmpty()) {
-                    var expanded by remember { mutableStateOf(false) }
-                    Box {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val (command, label) = available.first()
-                            TextButton(
-                                onClick = { actions.browser(command, null) },
-                                enabled = state.connected,
+        key(binding) {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    if (playback.duration > 0) {
+                        var seeking by
+                            remember(
+                                binding,
+                                state.remote.activeSessionId,
+                                playback.tabId,
+                                playback.videoId,
+                                playback.title,
                             ) {
-                                Text(label, maxLines = 1)
+                                mutableStateOf<Float?>(null)
                             }
-                            if (available.size > 1) {
-                                TextButton(onClick = { expanded = true }) { Text("More") }
-                            }
+                        var gestureBinding by
+                            remember(binding) { mutableStateOf<BrowserBinding?>(null) }
+                        Slider(
+                            value =
+                                seeking
+                                    ?: playback.position
+                                        .toFloat()
+                                        .coerceIn(0f, playback.duration.toFloat()),
+                            onValueChange = {
+                                if (seeking == null) gestureBinding = binding
+                                seeking = it
+                            },
+                            onValueChangeFinished = {
+                                seeking?.let { position ->
+                                    gestureBinding?.let {
+                                        actions.browser(it, "seek", position.toDouble())
+                                    }
+                                }
+                                seeking = null
+                                gestureBinding = null
+                            },
+                            valueRange = 0f..playback.duration.toFloat(),
+                            enabled = enabled && "seek" in playback.capabilities,
+                            modifier =
+                                Modifier.semantics { contentDescription = "Playback position" },
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                timeLabel(seeking?.toDouble() ?: playback.position),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                timeLabel(playback.duration),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
-                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                            available.drop(1).forEach { (command, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    enabled = state.connected,
-                                    onClick = {
-                                        expanded = false
-                                        actions.browser(command, null)
-                                    },
+                    } else
+                        Text(
+                            "Live or duration unavailable",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        if ("seek" in playback.capabilities)
+                            Control(Icons.Rounded.Replay10, "Browser back 10 seconds", enabled) {
+                                actions.browser(
+                                    binding,
+                                    "seek",
+                                    (playback.position - 10).coerceAtLeast(0.0),
                                 )
                             }
+                        if ("playPause" in playback.capabilities)
+                            Control(
+                                if (playback.paused) Icons.Rounded.PlayArrow
+                                else Icons.Rounded.Pause,
+                                if (playback.paused) "Play browser" else "Pause browser",
+                                enabled,
+                                prominent = true,
+                            ) {
+                                actions.browser(binding, "playPause", null)
+                            }
+                        if ("seek" in playback.capabilities)
+                            Control(
+                                Icons.Rounded.Forward10,
+                                "Browser forward 10 seconds",
+                                enabled,
+                            ) {
+                                actions.browser(
+                                    binding,
+                                    "seek",
+                                    (playback.position + 10).coerceAtMost(
+                                        if (playback.duration > 0) playback.duration
+                                        else Double.MAX_VALUE
+                                    ),
+                                )
+                            }
+                        if ("fullscreen" in playback.capabilities)
+                            Control(Icons.Rounded.Fullscreen, "Toggle fullscreen", enabled) {
+                                actions.browser(binding, "fullscreen", null)
+                            }
+                    }
+                    val contextualActions = buildList {
+                        add("skipIntro" to "Skip intro")
+                        add("skipRecap" to "Skip recap")
+                        add("nextEpisode" to "Next episode")
+                        if (playback.platform == "netflix") {
+                            if (
+                                "audio" in playback.capabilities ||
+                                    "subtitles" in playback.capabilities
+                            )
+                                add(
+                                    (if ("audio" in playback.capabilities) "audio"
+                                    else "subtitles") to "Audio & subtitles"
+                                )
+                        } else {
+                            add("subtitles" to "Subtitles")
+                            add("audio" to "Audio")
                         }
                     }
-                }
-                playback.error?.let {
-                    Text(
-                        it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (playback.platform == "youtube") {
-                    val next =
-                        state.remote.queue.indexOfFirst {
-                            it.entryId == state.remote.currentEntryId
-                        } + 1
-                    state.remote.queue.getOrNull(next)?.let {
+                    val available = contextualActions.filter { it.first in playback.capabilities }
+                    if (available.isNotEmpty()) {
+                        var expanded by remember { mutableStateOf(false) }
+                        Box {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val (command, label) = available.first()
+                                TextButton(
+                                    onClick = { actions.browser(binding, command, null) },
+                                    enabled = enabled,
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                                if (available.size > 1) {
+                                    TextButton(onClick = { expanded = true }) { Text("More") }
+                                }
+                            }
+                            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                                available.drop(1).forEach { (command, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        enabled = enabled,
+                                        onClick = {
+                                            expanded = false
+                                            actions.browser(binding, command, null)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    playback.error?.let {
                         Text(
-                            "Up next · ${it.title}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (playback.platform == "youtube") {
+                        val next =
+                            state.remote.queue.indexOfFirst {
+                                it.entryId == state.remote.currentEntryId
+                            } + 1
+                        state.remote.queue.getOrNull(next)?.let {
+                            Text(
+                                "Up next · ${it.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                            )
+                        }
                     }
                 }
             }

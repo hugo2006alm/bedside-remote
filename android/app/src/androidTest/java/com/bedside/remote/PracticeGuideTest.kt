@@ -33,7 +33,7 @@ class PracticeGuideTest {
                                 media = { commands++ },
                                 pointer = { _, _ -> commands++ },
                                 click = { commands++ },
-                                browser = { _, _ -> commands++ },
+                                browser = { _, _, _ -> commands++ },
                             ),
                         )
                     }

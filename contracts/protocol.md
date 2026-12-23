@@ -117,6 +117,25 @@ start; never replace it with a fresh target at dispatch. Missing/stale targets
 or capabilities fail closed; never fall back to the legacy action, auto-retry,
 or select a different tab automatically.
 
+Native mobile clients negotiate from a successful authenticated and validated
+catalog (or the explicit older-agent catalog 404). Once the guard is advertised,
+a null target, malformed/oversized response, request failure or absent extension
+route never downgrades that connection to legacy browser commands. Older agents
+without the marker retain explicit manual browser controls only. Universal
+Windows navigation is a separate route; a foreground hint never changes it
+into browser navigation.
+
+While browser controls are visible on the connected PC, clients read the
+bounded pinned endpoint sequentially, bind each rendered control to the
+current local connection/selection revision and opaque lease, and expire the
+sample at most three seconds after the request began. A gesture keeps its
+original ticket; route changes remove old controls and reject stale releases,
+including a local A→B→A transition. The final transport dispatch rechecks that
+ticket and matching capabilities; queued commands also recheck before sending.
+A delayed acknowledgement or timeout from a revoked ticket must not alter
+the current browser UI. Neither client automatically follows foreground
+applications or translates a failed guarded action into an unguarded one.
+
 The new agent offers an optional framed native message
 `{version:1,type:"native.features",features:["guardedBrowserV1"]}`.
 The extension sends `browser.routedState` only after that explicit offer,

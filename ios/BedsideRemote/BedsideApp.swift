@@ -196,7 +196,8 @@ private struct RemoteView: View {
         .onChange(of: visible) { _, shown in if !shown { editingInline = false } }
         .onChange(of: phase) { _, value in if value != .active { editingInline = false } }
         .onChange(of: visible && phase == .active && sheet == nil, initial: true) { _, shown in model.setDeskVisible(shown) }
-        .onDisappear { model.setDeskVisible(false) }
+        .onChange(of: visible && phase == .active && sheet != .keyboard, initial: true) { _, shown in model.setBrowserVisible(shown) }
+        .onDisappear { model.setDeskVisible(false); model.setBrowserVisible(false) }
         .sheet(item: $sheet) { value in
             NavigationStack {
                 Group {
@@ -363,7 +364,7 @@ private struct RemoteView: View {
                 if model.snapshot?.activeSessionId != nil {
                     Divider()
                     Text("Browser navigation").font(.headline)
-                    pad(action: "browser.navigate")
+                    pad(action: "browser.navigate", binding: model.browserBinding).id(model.browserBinding?.revision).disabled(model.browserBinding == nil)
                 }
             }.padding(18)
         }
@@ -376,22 +377,27 @@ private struct RemoteView: View {
 
     private func media(_ command: String) { model.send("media.command", ["command": command]) }
 
-    private func pad(action: String) -> some View {
+    private func pad(action: String, binding: BrowserBinding? = nil) -> some View {
         VStack(spacing: 4) {
-            keyButton("Up", "chevron.up", "up", action)
+            keyButton("Up", "chevron.up", "up", action, binding)
             HStack(spacing: 8) {
-                keyButton("Left", "chevron.left", "left", action)
-                keyButton("Enter", "return", "enter", action)
-                keyButton("Right", "chevron.right", "right", action)
+                keyButton("Left", "chevron.left", "left", action, binding)
+                keyButton("Enter", "return", "enter", action, binding)
+                keyButton("Right", "chevron.right", "right", action, binding)
             }
-            keyButton("Down", "chevron.down", "down", action)
-            Button("Back", systemImage: "arrow.uturn.backward") { model.send(action, ["key": "escape"]) }
+            keyButton("Down", "chevron.down", "down", action, binding)
+            Button("Back", systemImage: "arrow.uturn.backward") { navigate(action, "escape", binding) }
                 .frame(minHeight: 44)
         }.frame(maxWidth: .infinity).padding(.vertical, 8).background(.background, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func keyButton(_ label: String, _ symbol: String, _ key: String, _ action: String) -> some View {
-        Button { model.send(action, ["key": key]) } label: {
+    private func navigate(_ action: String, _ key: String, _ binding: BrowserBinding?) {
+        if action == "browser.navigate" { model.browserNavigate(key, binding: binding) }
+        else { model.send(action, ["key": key]) }
+    }
+
+    private func keyButton(_ label: String, _ symbol: String, _ key: String, _ action: String, _ binding: BrowserBinding?) -> some View {
+        Button { navigate(action, key, binding) } label: {
             Image(systemName: symbol).frame(width: 55, height: 44)
         }
         .buttonStyle(.bordered)
@@ -403,11 +409,12 @@ private struct RemoteView: View {
 private struct PlaybackView: View {
     let model: RemoteModel
     @State private var seek: Double?
+    @State private var seekBinding: BrowserBinding?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                if let player = model.snapshot?.playback {
+                if let player = model.browserPlayback {
                     Text("\(player.platform.capitalized) · \(player.title)").font(.subheadline.bold()).lineLimit(1)
                 } else {
                     Text("Browser playback").font(.subheadline.bold())
@@ -422,24 +429,28 @@ private struct PlaybackView: View {
                     .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                 }
             }
-            if let player = model.snapshot?.playback {
-                controls(player)
+            if let player = model.browserPlayback {
+                controls(player, binding: model.browserBinding).id(model.browserBinding?.revision).disabled(model.browserBinding == nil)
             }
         }
         .padding(8)
         .padding(.vertical, 5)
         .background(.background, in: RoundedRectangle(cornerRadius: 12))
-        .onChange(of: model.snapshot?.activeSessionId) { _, _ in seek = nil }
+        .onChange(of: model.browserBinding) { _, _ in seek = nil; seekBinding = nil }
     }
 
-    private func controls(_ player: Snapshot.Playback) -> some View {
+    private func controls(_ player: Snapshot.Playback, binding: BrowserBinding?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             if player.duration.isFinite && player.duration > 0 {
                 Slider(value: Binding(get: { min(player.duration, max(0, seek ?? player.position)) },
-                                      set: { seek = $0 }), in: 0...player.duration) { editing in
-                    if !editing, let position = seek {
-                        model.browser("seek", position: position)
+                                      set: { if seekBinding == nil { seekBinding = binding }; seek = $0 }), in: 0...player.duration) { editing in
+                    if editing { seekBinding = binding }
+                    else {
+                        if let position = seek, let captured = seekBinding {
+                            model.browser("seek", position: position, binding: captured)
+                        }
                         seek = nil
+                        seekBinding = nil
                     }
                 }
                 .accessibilityLabel("Playback position")
@@ -455,31 +466,31 @@ private struct PlaybackView: View {
             HStack(spacing: 10) {
                 if player.capabilities.contains("seek") {
                     control("Back ten seconds", "gobackward.10") {
-                        model.browser("seek", position: max(0, player.position - 10))
+                        model.browser("seek", position: max(0, player.position - 10), binding: binding)
                     }
                 }
                 if player.capabilities.contains("playPause") {
                     control(player.paused ? "Play" : "Pause", player.paused ? "play.fill" : "pause.fill") {
-                        model.browser("playPause")
+                        model.browser("playPause", binding: binding)
                     }
                 }
                 if player.capabilities.contains("seek") {
                     control("Forward ten seconds", "goforward.10") {
-                        model.browser("seek", position: min(player.duration, player.position + 10))
+                        model.browser("seek", position: min(player.duration, player.position + 10), binding: binding)
                     }
                 }
                 if player.capabilities.contains("fullscreen") {
-                    control("Toggle fullscreen", "arrow.down.right.and.arrow.up.left") { model.browser("fullscreen") }
+                    control("Toggle fullscreen", "arrow.down.right.and.arrow.up.left") { model.browser("fullscreen", binding: binding) }
                 }
             }
             let actions = contextual(player)
             if let first = actions.first {
                 HStack {
-                    Button(first.label) { model.browser(first.command) }.frame(minHeight: 44)
+                    Button(first.label) { model.browser(first.command, binding: binding) }.frame(minHeight: 44)
                     if actions.count > 1 {
                         Menu("More") {
                             ForEach(actions.dropFirst(), id: \.command) { action in
-                                Button(action.label) { model.browser(action.command) }
+                                Button(action.label) { model.browser(action.command, binding: binding) }
                             }
                         }
                         .frame(minHeight: 44)
