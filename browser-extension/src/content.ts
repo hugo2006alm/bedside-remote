@@ -78,8 +78,10 @@ if (adapter) {
     return (async () => {
       if (busy) return { ok: false, error: 'The player is processing another action.' };
       busy = true;
+      let netflixSeek = false;
       try {
         const command = parseNativeCommand(message.command);
+        netflixSeek = platform === 'netflix' && command.command === 'seek';
         if (command.command === 'openYoutube' || command.command === 'selectTab') throw new Error('Tab operations must be handled by the background.');
         if (isNavigation(command.command)) navigate(document, command.command);
         else await adapter!.execute(command.command, command.position);
@@ -88,7 +90,13 @@ if (adapter) {
       } catch (cause) {
         error = cause instanceof Error ? cause.message : 'Player action failed.';
         return { ok: false, error };
-      } finally { busy = false; await publish(true); }
+      } finally {
+        busy = false;
+        // A state relay can stall while the player is buffering. It must not
+        // hold a confirmed Netflix seek acknowledgement open.
+        if (netflixSeek) void publish(true);
+        else await publish(true);
+      }
     })();
   });
   timer = setInterval(() => { void publish(); }, 1000);

@@ -102,3 +102,37 @@ test('content never manufactures natural completion for load, SPA navigation or 
   assert.equal(timers.size, 0, 'restored pages clean up timers again');
   dom.window.close();
 });
+
+test('player command acknowledgement is independent of a stalled state snapshot', async () => {
+  const dom = new JSDOM('<div data-uia="watch-video"><video></video></div>', {
+    url: 'https://www.netflix.com/watch/12345', runScripts: 'outside-only'
+  });
+  try {
+    const video = dom.window.document.querySelector('video')!;
+    Object.defineProperties(video, {
+      getClientRects: { value: () => [{ width: 10, height: 10 }] },
+      readyState: { value: 4 },
+      duration: { value: 120 },
+      paused: { value: false },
+      seekable: { value: { length: 1, start: () => 0, end: () => 120 } }
+    });
+    let listen!: (message: unknown) => Promise<unknown>;
+    let reports = 0;
+    Object.assign(dom.window, {
+      browser: { runtime: {
+        sendMessage: () => { reports++; return new Promise(() => {}); },
+        onMessage: { addListener: (handler: typeof listen) => { listen = handler; } }
+      } },
+      setInterval: () => 1, clearInterval: () => {}
+    });
+    const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+    dom.window.eval(bundle.outputFiles[0]!.text);
+    const result = await Promise.race([
+      listen({ type: 'player.command', command: { version: 1, type: 'browser.command', id: 'seek', command: 'seek', position: 10 } }),
+      new Promise(resolve => setTimeout(() => resolve('timed out'), 250))
+    ]) as { ok?: boolean };
+    assert.equal(result.ok, true);
+    assert.equal(video.currentTime, 10);
+    assert.equal(reports, 2);
+  } finally { dom.window.close(); }
+});

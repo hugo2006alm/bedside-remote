@@ -237,3 +237,300 @@ test('Netflix ignores a retained spinner or browse preview and waits for context
   assert.deepEqual(adapter.state(false).capabilities, []);
   dom.window.close();
 });
+
+function timeline(dom: JSDOM, video: HTMLVideoElement) {
+  const bar = dom.window.document.createElement('div');
+  bar.dataset.uia = 'timeline-bar';
+  bar.setAttribute('role', 'slider');
+  Object.defineProperties(bar, {
+    getClientRects: { value: () => [{ width: 120, height: 10 }] },
+    getBoundingClientRect: { value: () => ({ left: 20, top: 50, width: 120, height: 10 }) }
+  });
+  video.parentElement!.append(bar);
+  return bar;
+}
+
+for (const paused of [true, false]) {
+  test(`Netflix long seek uses the public timeline and preserves paused=${paused}`, async () => {
+    const { dom, video, adapter } = await fixture('netflix');
+    try {
+      if (!paused) await video.play();
+      let position = 10;
+      let seeking = false;
+      Object.defineProperties(video, {
+        currentTime: { get: () => position, set: () => { throw new Error('Unsafe raw long seek'); } },
+        seeking: { get: () => seeking }
+      });
+      const bar = timeline(dom, video);
+      const volume = dom.window.document.createElement('div');
+      volume.setAttribute('role', 'slider');
+      video.parentElement!.prepend(volume);
+      volume.onclick = () => assert.fail('Volume slider must not receive seek events');
+      let clicks = 0;
+      bar.onclick = event => {
+        clicks++;
+        assert.equal(event.clientX, 110);
+        seeking = true;
+        setTimeout(() => { position = 90; seeking = false; }, 120);
+      };
+      await adapter.execute('seek', 90);
+      assert.equal(clicks, 1);
+      assert.equal(video.currentTime, 90);
+      assert.equal(video.paused, paused);
+      assert.equal(video.seeking, false);
+    } finally { dom.window.close(); }
+  });
+}
+
+test('Netflix retains the existing short seek path while playing', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    await video.play();
+    video.currentTime = 20;
+    const bar = timeline(dom, video);
+    bar.onclick = () => assert.fail('Short playing seek must not depend on controls');
+    await adapter.execute('seek', 30);
+    assert.equal(video.currentTime, 30);
+    assert.equal(video.paused, false);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix reveals a timeline when paused without toggling playback', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    const bar = timeline(dom, video);
+    bar.hidden = true;
+    video.addEventListener('mousemove', () => { bar.hidden = false; });
+    bar.onclick = () => { video.currentTime = 75; };
+    await adapter.execute('seek', 75);
+    assert.equal(video.paused, true);
+    assert.equal(video.currentTime, 75);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix refuses an unobserved far seek rather than assigning raw currentTime', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    video.currentTime = 10;
+    await assert.rejects(adapter.execute('seek', 90), /timeline is unavailable/);
+    assert.equal(video.currentTime, 10);
+    await assert.rejects(adapter.execute('seek', 121), /exceeds/);
+    assert.equal(video.paused, true);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix does not issue a seek to a replaced watch player or retry a failed seek', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    let count = 0;
+    const bar = timeline(dom, video);
+    bar.onclick = () => {
+      count++;
+      dom.window.history.pushState({}, '', '/watch/56789');
+    };
+    await assert.rejects(adapter.execute('seek', 90), /changed or stopped/);
+    assert.equal(count, 1);
+    assert.equal(video.currentTime, 0);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix uses an accessible range timeline and leaves paused playback paused', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    const input = dom.window.document.createElement('input');
+    input.type = 'range';
+    input.dataset.uia = 'timeline';
+    input.min = '0'; input.max = '120000';
+    Object.defineProperties(input, {
+      getClientRects: { value: () => [{ width: 120, height: 10 }] },
+      getBoundingClientRect: { value: () => ({ left: 20, top: 50, width: 120, height: 10 }) }
+    });
+    input.addEventListener('change', () => { video.currentTime = Number(input.value) / 1000; });
+    video.parentElement!.append(input);
+    await adapter.execute('seek', 80);
+    assert.equal(input.value, '80000');
+    assert.equal(video.currentTime, 80);
+    assert.equal(video.paused, true);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix stops unexpected playback after a paused timeline seek', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    const bar = timeline(dom, video);
+    bar.onclick = () => { video.currentTime = 80; void video.play(); };
+    await adapter.execute('seek', 80);
+    assert.equal(video.currentTime, 80);
+    assert.equal(video.paused, true);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix rejects a paused one-second jump when the public timeline does nothing', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    video.currentTime = 10;
+    const bar = timeline(dom, video);
+    let clicks = 0;
+    bar.onclick = () => { clicks++; };
+    await assert.rejects(adapter.execute('seek', 11), /did not confirm/);
+    assert.equal(clicks, 1);
+    assert.equal(video.currentTime, 10);
+    assert.equal(video.paused, true);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix does not mistake ordinary playing progress for a nearby seek', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    await video.play();
+    const started = performance.now();
+    let attempts = 0;
+    Object.defineProperty(video, 'currentTime', {
+      get: () => 10 + (performance.now() - started) / 1000,
+      set: () => { attempts++; }
+    });
+    await assert.rejects(adapter.execute('seek', 11), /did not confirm/);
+    assert.equal(attempts, 1);
+    assert.equal(video.paused, false);
+  } finally { dom.window.close(); }
+});
+
+for (const [requested, landed] of [[11, 11], [9, 9], [10.6, 11]] as const) {
+  test(`Netflix confirms a paused small or quantized seek to ${requested} landing at ${landed}`, async () => {
+    const { dom, video, adapter } = await fixture('netflix');
+    try {
+      video.currentTime = 10;
+      const bar = timeline(dom, video);
+      let clicks = 0;
+      bar.onclick = () => { clicks++; video.currentTime = landed; };
+      await adapter.execute('seek', requested);
+      assert.equal(clicks, 1);
+      assert.equal(video.currentTime, landed);
+      assert.equal(video.paused, true);
+    } finally { dom.window.close(); }
+  });
+}
+
+test('Netflix accepts a genuine nearby backward seek while playing', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    await video.play();
+    video.currentTime = 20;
+    await adapter.execute('seek', 19);
+    assert.equal(video.currentTime, 19);
+    assert.equal(video.paused, false);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix rejects a different source on the same watch video after dispatch', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    let source = 'https://www.netflix.com/media/old';
+    Object.defineProperty(video, 'currentSrc', { get: () => source });
+    const bar = timeline(dom, video);
+    bar.onclick = () => {
+      source = 'https://www.netflix.com/media/new';
+      video.currentTime = 90;
+    };
+    await assert.rejects(adapter.execute('seek', 90), /changed or stopped/);
+  } finally { dom.window.close(); }
+});
+
+test('Netflix rejects a playing far no-op timeline even when fast playback naturally passes the target', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    await video.play();
+    video.playbackRate = 2;
+    const started = performance.now();
+    Object.defineProperty(video, 'currentTime', {
+      get: () => 10 + (performance.now() - started) * video.playbackRate / 1000,
+      set: () => { throw new Error('Unsafe raw far seek'); }
+    });
+    const bar = timeline(dom, video);
+    let clicks = 0;
+    bar.onclick = () => { clicks++; };
+    await assert.rejects(adapter.execute('seek', 23), /did not confirm/);
+    assert.equal(clicks, 1);
+    assert.equal(video.paused, false);
+    assert.ok(video.currentTime > 23, 'the ordinary playhead actually passed the target');
+  } finally { dom.window.close(); }
+});
+
+test('Netflix confirms a genuinely moved paused position reported in incremental media samples', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    video.currentTime = 10;
+    const bar = timeline(dom, video);
+    let seeking = false;
+    Object.defineProperty(video, 'seeking', { get: () => seeking });
+    bar.onclick = () => {
+      // The playhead can be reported over more than one observation.
+      seeking = true;
+      video.currentTime = 10.1;
+      setTimeout(() => { video.currentTime = 10.2; video.dispatchEvent(new dom.window.Event('seeking')); }, 10);
+      setTimeout(() => {
+        video.currentTime = 10.3;
+        seeking = false;
+        video.dispatchEvent(new dom.window.Event('seeked'));
+      }, 30);
+    };
+    await adapter.execute('seek', 10.3);
+    assert.equal(video.currentTime, 10.3);
+    assert.equal(video.seeking, false);
+    assert.equal(video.paused, true);
+  } finally { dom.window.close(); }
+});
+
+test('review: failed paused seek must not leave the same player unexpectedly playing', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    video.currentTime = 10;
+    const bar = timeline(dom, video);
+    bar.onclick = () => { void video.play(); };
+    await assert.rejects(adapter.execute('seek', 90), /did not confirm/);
+    assert.equal(video.paused, true);
+  } finally { dom.window.close(); }
+});
+
+test('review: coarse ordinary playback cannot acknowledge a nearby no-op setter', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    await video.play();
+    const started = performance.now();
+    let attempts = 0;
+    Object.defineProperty(video, 'currentTime', {
+      get: () => 10 + Math.floor((performance.now() - started) / 400) * 0.4,
+      set: () => { attempts++; }
+    });
+    await assert.rejects(adapter.execute('seek', 11), /did not confirm/);
+    assert.equal(attempts, 1);
+  } finally { dom.window.close(); }
+});
+
+test('review: seek to exact end can naturally stop a previously playing video', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    await video.play();
+    video.currentTime = 10;
+    const bar = timeline(dom, video);
+    Object.defineProperty(video, 'ended', { get: () => video.currentTime === video.duration });
+    bar.onclick = () => { video.currentTime = video.duration; video.pause(); };
+    await adapter.execute('seek', 120);
+    assert.equal(video.ended, true);
+  } finally { dom.window.close(); }
+});
+
+test('review: failure after source replacement does not pause the replacement', async () => {
+  const { dom, video, adapter } = await fixture('netflix');
+  try {
+    let source = 'https://www.netflix.com/media/old';
+    Object.defineProperty(video, 'currentSrc', { get: () => source });
+    const bar = timeline(dom, video);
+    bar.onclick = () => {
+      source = 'https://www.netflix.com/media/new';
+      void video.play();
+    };
+    await assert.rejects(adapter.execute('seek', 90), /changed or stopped/);
+    assert.equal(video.paused, false);
+  } finally { dom.window.close(); }
+});

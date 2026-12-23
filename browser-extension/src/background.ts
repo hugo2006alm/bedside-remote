@@ -86,7 +86,8 @@ async function sendPlayer(tabId: number, command: NativeCommand): Promise<Result
   try {
     const result: unknown = await Promise.race([
       browser.tabs.sendMessage(tabId, { type: 'player.command', command }, { frameId: 0 }),
-      new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('The player did not respond.')), 5000); })
+      new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('The player did not respond.')),
+        command.command === 'seek' && tabs.get(tabId)?.state.platform === 'netflix' ? 12000 : 5000); })
     ]);
     if (!object(result) || typeof result.ok !== 'boolean' || !onlyKeys(result, ['ok', 'error']) ||
         (result.error !== undefined && typeof result.error !== 'string')) throw new Error('Invalid player response.');
