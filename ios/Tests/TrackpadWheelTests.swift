@@ -10,6 +10,21 @@ final class TrackpadWheelTests: XCTestCase {
         XCTAssertFalse(TrackpadTarget(deviceID: nil).matches(nil))
     }
 
+    func testCancelledTrackpadContactCannotCompleteOrMoveOnReenabledSurface() {
+        var contacts = TrackpadContacts<Int>()
+        XCTAssertTrue(contacts.begin([1]))
+        XCTAssertFalse(contacts.begin([2]))
+        XCTAssertTrue(contacts.containsAny([1, 2]))
+        contacts.cancel()
+        XCTAssertFalse(contacts.containsAny([1, 2]))
+        XCTAssertFalse(contacts.end([1]))
+        XCTAssertTrue(contacts.begin([3]))
+        XCTAssertFalse(contacts.containsAny([2]))
+        XCTAssertFalse(contacts.end([2]))
+        XCTAssertTrue(contacts.end([3]))
+        XCTAssertTrue(contacts.active.isEmpty)
+    }
+
     func testWindowsDirectionAndOppositeOption() {
         for inverted in [false, true] {
             var wheel = TrackpadWheel()

@@ -197,6 +197,10 @@ struct SettingsView: View {
     @AppStorage("invertVerticalScroll") private var invertVerticalScroll = false
     @AppStorage("sensitivity") private var sensitivity = 1.5
     @AppStorage("haptics") private var haptics = false
+    @AppStorage("ambientAnimation") private var ambientAnimation = true
+    @AppStorage("reduceRemoteMotion") private var reduceRemoteMotion = false
+    @AppStorage("reduceDockTransparency") private var reduceDockTransparency = false
+    @AppStorage("prioritizeEpisodeActions") private var prioritizeEpisodeActions = false
     let updates: ReleaseUpdates
     @AppStorage("automaticUpdateChecks") private var automaticChecks = true
 
@@ -208,6 +212,12 @@ struct SettingsView: View {
                     Text("System").tag("system")
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
+                }
+                Section("Controls and motion") {
+                    Toggle("Ambient reflections", isOn: $ambientAnimation).accessibilityIdentifier("ambient-animation")
+                    Toggle("Reduce remote motion", isOn: $reduceRemoteMotion).accessibilityIdentifier("reduce-remote-motion")
+                    Toggle("Opaque control dock", isOn: $reduceDockTransparency).accessibilityIdentifier("opaque-dock")
+                    Toggle("Show episode actions first", isOn: $prioritizeEpisodeActions).accessibilityIdentifier("prioritize-episode-actions")
                 }
                 Section("Pointer") {
                     Slider(value: $sensitivity, in: 0.5...3) { Text("Pointer sensitivity") }
@@ -236,6 +246,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden).background(Desk.paper)
+            .accessibilityIdentifier("remote-settings-form")
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
