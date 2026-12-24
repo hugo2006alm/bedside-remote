@@ -208,3 +208,162 @@ test('guarded content rejects stale media, source, SPA route and BFCache targets
     assert.equal(JSON.stringify(out).includes('blob:private-source'), false, 'never emit private source');
   } finally { dom.window.close(); }
 });
+
+
+test('YouTube route-specific owner revokes guarded leases through a watch-to-Shorts transition and ambiguity', async () => {
+  const dom = new JSDOM('<div id="movie_player"><video></video></div><ytd-reel-video-renderer is-active><video></video></ytd-reel-video-renderer>', {
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', runScripts: 'outside-only'
+  });
+  const doc = dom.window.document;
+  const out: Record<string, unknown>[] = [];
+  let listen!: (message: unknown) => Promise<{ ok: boolean; routeId?: string }>;
+  const counts = { watch: 0, short: 0, duplicate: 0 };
+  function ready(video: HTMLVideoElement, owner: keyof typeof counts) {
+    let paused = true;
+    Object.defineProperties(video, {
+      getClientRects: { value: () => [{ width: 10, height: 10 }] }, readyState: { value: 4 }, duration: { value: 120 }, paused: { get: () => paused },
+      seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+      play: { value: async () => { counts[owner]++; paused = false; } }, pause: { value: () => { counts[owner]++; paused = true; } }
+    });
+    Object.defineProperty(video.parentElement!, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+  }
+  ready(doc.querySelector<HTMLVideoElement>('#movie_player video')!, 'watch');
+  ready(doc.querySelector<HTMLVideoElement>('ytd-reel-video-renderer video')!, 'short');
+  Object.assign(dom.window, {
+    browser: { runtime: {
+      sendMessage: async (message: Record<string, unknown>) => { out.push(message); return { ok: true }; },
+      onMessage: { addListener: (handler: typeof listen) => { listen = handler; } }
+    } },
+    setInterval: () => 1, clearInterval: () => {}
+  });
+  const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+  const route = async () => (await listen({ type: 'player.identity' })).routeId!;
+  const command = (expectedRouteId: string) => listen({ type: 'player.command', command: { version: 1, type: 'browser.routedCommand', id: 'fixture', tabId: 1, expectedRouteId, command: 'playPause' } });
+  try {
+    dom.window.eval(bundle.outputFiles[0]!.text);
+    await listen({ type: 'player.routeReset', epoch: '11111111-2222-4333-8444-555555555555' });
+    const watch = await route(); assert.equal((await command(watch)).ok, true); assert.deepEqual(counts, { watch: 1, short: 0, duplicate: 0 });
+    dom.window.history.pushState({}, '', '/shorts/abcdefghijk');
+    assert.equal((await command(watch)).ok, false);
+    const short = await route(); assert.notEqual(short, watch);
+    assert.equal((await command(short)).ok, true); assert.deepEqual(counts, { watch: 1, short: 1, duplicate: 0 });
+    const duplicate = doc.createElement('ytd-reel-video-renderer'); duplicate.setAttribute('is-active', ''); doc.body.append(duplicate);
+    const video = doc.createElement('video'); duplicate.append(video); ready(video, 'duplicate');
+    assert.equal((await command(short)).ok, false);
+    const unknown = await route(); assert.notEqual(unknown, short);
+    assert.equal((await command(unknown)).ok, false);
+    assert.deepEqual(counts, { watch: 1, short: 1, duplicate: 0 });
+    const state = out.filter(message => message.type === 'player.state').at(-1)?.state as { capabilities: unknown[] };
+    assert.equal(state.capabilities.length, 0);
+    duplicate.remove(); const recovered = await route(); assert.notEqual(recovered, unknown);
+    assert.equal((await command(recovered)).ok, true); assert.deepEqual(counts, { watch: 1, short: 2, duplicate: 0 });
+  } finally { dom.window.close(); }
+});
+
+
+for (const variant of ['watch', 'shorts'] as const) {
+  for (const marked of [true, false]) {
+    test(`YouTube retained media cannot take a fresh ${variant} lease after URL-only navigation (marker ${marked})`, async () => {
+      const previous = 'dQw4w9WgXcQ';
+      const next = 'abcdefghijk';
+      const short = variant === 'shorts';
+      const path = (id: string) => short ? '/shorts/' + id : '/watch?v=' + id;
+      const marker = marked ? ` video-id="${previous}"` : '';
+      const markup = short ? `<ytd-reel-video-renderer is-active${marker}><video></video></ytd-reel-video-renderer>` :
+        `<ytd-watch-flexy${marker}><div id="movie_player"><video></video></div></ytd-watch-flexy>`;
+      const dom = new JSDOM(markup, { url: 'https://www.youtube.com' + path(previous), runScripts: 'outside-only' });
+      const doc = dom.window.document;
+      const video = doc.querySelector('video')!;
+      const owner = short ? doc.querySelector('ytd-reel-video-renderer')! : doc.querySelector('ytd-watch-flexy')!;
+      let hits = 0, paused = true, source = 'blob:local-fixture-a';
+      Object.defineProperties(video, {
+        getClientRects: { value: () => [{ width: 10, height: 10 }] }, readyState: { value: 4 }, duration: { value: 120 }, paused: { get: () => paused }, currentSrc: { get: () => source },
+        seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+        play: { value: async () => { hits++; paused = false; } }, pause: { value: () => { hits++; paused = true; } }
+      });
+      Object.defineProperty(video.parentElement!, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+      let listen!: (message: unknown) => Promise<{ ok?: boolean; routeId?: string }>;
+      Object.assign(dom.window, {
+        browser: { runtime: {
+          sendMessage: async () => ({ ok: true }),
+          onMessage: { addListener: (handler: typeof listen) => { listen = handler; } }
+        } },
+        setInterval: () => 1, clearInterval: () => {}
+      });
+      try {
+        const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+        dom.window.eval(bundle.outputFiles[0]!.text);
+        const route = async () => (await listen({ type: 'player.identity' })).routeId!;
+        const command = (expectedRouteId: string) => listen({ type: 'player.command', command: { version: 1, type: 'browser.routedCommand', id: 'fixture', tabId: 1, expectedRouteId, command: 'playPause' } });
+        await listen({ type: 'player.routeReset', epoch: '11111111-2222-4333-8444-555555555555' });
+        const original = await route(); assert.equal((await command(original)).ok, true); assert.equal(hits, 1);
+        dom.window.history.pushState({}, '', path(next));
+        assert.equal((await command(original)).ok, false);
+        const unknown = await route(); assert.notEqual(unknown, original);
+        assert.deepEqual({ ok: (await command(unknown)).ok, hits }, { ok: false, hits: 1 });
+        if (marked) owner.setAttribute('video-id', next);
+        assert.deepEqual({ ok: (await command(await route())).ok, hits }, { ok: false, hits: 1 }, 'a DOM marker update alone is not new media');
+        source = 'blob:local-fixture-b';
+        assert.equal((await command(unknown)).ok, false);
+        const recovered = await route(); assert.notEqual(recovered, unknown);
+        assert.deepEqual({ ok: (await command(recovered)).ok, hits }, { ok: true, hits: 2 });
+      } finally { dom.window.close(); }
+    });
+  }
+}
+
+// Regression: a provisional source change is not a completed identity transition.
+for (const variant of ['watch', 'shorts'] as const) {
+  for (const failed of [false, true]) {
+    test(`YouTube ${variant}: ${failed ? 'failed' : 'loading'} replacement cannot rebind the old source`, async () => {
+      const previous = 'dQw4w9WgXcQ';
+      const next = 'abcdefghijk';
+      const short = variant === 'shorts';
+      const path = (id: string) => short ? '/shorts/' + id : '/watch?v=' + id;
+      const markup = short ? `<ytd-reel-video-renderer is-active video-id="${previous}"><video></video></ytd-reel-video-renderer>` :
+        `<ytd-watch-flexy video-id="${previous}"><div id="movie_player"><video></video></div></ytd-watch-flexy>`;
+      const dom = new JSDOM(markup, { url: 'https://www.youtube.com' + path(previous), runScripts: 'outside-only' });
+      const doc = dom.window.document;
+      const video = doc.querySelector('video')!;
+      const owner = doc.querySelector('[video-id]')!;
+      let hits = 0, paused = true, source = 'blob:local-ready-a', readiness = 4, mediaError: object | null = null;
+      Object.defineProperties(video, {
+        getClientRects: { value: () => [{ width: 10, height: 10 }] }, readyState: { get: () => readiness }, duration: { value: 120 }, paused: { get: () => paused }, currentSrc: { get: () => source }, error: { get: () => mediaError },
+        seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+        play: { value: async () => { hits++; paused = false; } }, pause: { value: () => { hits++; paused = true; } }
+      });
+      Object.defineProperty(video.parentElement!, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+      let listen!: (message: unknown) => Promise<{ ok?: boolean; routeId?: string }>;
+      Object.assign(dom.window, {
+        browser: { runtime: {
+          sendMessage: async () => ({ ok: true }),
+          onMessage: { addListener: (handler: typeof listen) => { listen = handler; } }
+        } },
+        setInterval: () => 1, clearInterval: () => {}
+      });
+      try {
+        const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+        dom.window.eval(bundle.outputFiles[0]!.text);
+        const route = async () => (await listen({ type: 'player.identity' })).routeId!;
+        const command = (expectedRouteId: string) => listen({ type: 'player.command', command: { version: 1, type: 'browser.routedCommand', id: 'fixture', tabId: 1, expectedRouteId, command: 'playPause' } });
+        await listen({ type: 'player.routeReset', epoch: '11111111-2222-4333-8444-555555555555' });
+        const original = await route(); assert.equal((await command(original)).ok, true); assert.equal(hits, 1);
+        dom.window.history.pushState({}, '', path(next));
+        readiness = failed ? 4 : 0; mediaError = failed ? { code: 3 } : null; source = 'blob:local-replacement-b';
+        const provisional = await route();
+        assert.equal((await command(provisional)).ok, false);
+        owner.setAttribute('video-id', next);
+        assert.deepEqual({ ok: (await command(await route())).ok, hits }, { ok: false, hits: 1 });
+        // B never became usable; source A returns even though the route/marker already claim B.
+        source = 'blob:local-ready-a'; readiness = 4; mediaError = null;
+        assert.equal((await command(original)).ok, false);
+        assert.deepEqual({ ok: (await command(await route())).ok, hits }, { ok: false, hits: 1 });
+        // A genuine ready B source may recover on a new lease; a provisional lease may not.
+        source = 'blob:local-replacement-b';
+        assert.equal((await command(provisional)).ok, false);
+        const recovered = await route(); assert.notEqual(recovered, provisional);
+        assert.deepEqual({ ok: (await command(recovered)).ok, hits }, { ok: true, hits: 2 });
+      } finally { dom.window.close(); }
+    });
+  }
+}
