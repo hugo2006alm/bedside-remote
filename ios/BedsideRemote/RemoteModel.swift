@@ -177,6 +177,11 @@ final class RemoteModel {
 
     #if DEBUG && targetEnvironment(simulator)
     private var preview = false
+    private(set) var previewCommandCount = 0
+
+    var capturesPreviewCommandCount: Bool {
+        preview && CommandLine.arguments.contains("--count-commands")
+    }
 
     private func configurePreview(_ mode: String) {
         preview = true
@@ -570,6 +575,10 @@ final class RemoteModel {
     }
 
     func send(_ action: String, _ payload: [String: Any] = [:], browser: BrowserBinding? = nil, accepted: (() -> Void)? = nil) {
+        #if DEBUG && targetEnvironment(simulator)
+        // Observe every attempt, even before admission or without a visible notice.
+        if capturesPreviewCommandCount { previewCommandCount += 1 }
+        #endif
         guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String) else { return }
         #if DEBUG && targetEnvironment(simulator)
         if preview && CommandLine.arguments.contains("--capture-input") {

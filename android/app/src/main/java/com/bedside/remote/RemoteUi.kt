@@ -2453,6 +2453,51 @@ private fun VideoDialog(
     )
 }
 
+/** Optional, local help. No connection or remote action is owned by this section. */
+@Composable
+private fun ConnectionHelp() {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(
+        onClick = { expanded = !expanded },
+        modifier =
+            Modifier.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+    ) {
+        Icon(Icons.Rounded.Security, null)
+        Spacer(Modifier.width(8.dp))
+        Text("Connection and access")
+        Spacer(Modifier.width(6.dp))
+        Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+    }
+    if (expanded) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ConnectionHelpTopic(
+                "Pair safely",
+                "Compare all 64 characters of the fingerprint on the phone and in the Windows agent. If they match, enter the six-digit code and approve the phone on Windows. If they differ, do not pair.",
+            )
+            ConnectionHelpTopic(
+                "Offline or reconnecting",
+                "Wake the computer, check Bedside Remote on Windows, and make sure both devices are on the same local network. Open More → Devices and tap Connect beside your saved computer. Temporary loss does not require pairing again.",
+            )
+            ConnectionHelpTopic(
+                "Authorization revoked",
+                "If Windows revokes access, pair again with a new code and Windows approval. Forget only removes the connection from this phone. Revoke access on Windows to end the phone’s authorization.",
+            )
+            ConnectionHelpTopic(
+                "Playback controls unavailable",
+                "Use the touchpad or open More → Windows controls. Windows media keys can affect another player.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectionHelpTopic(title: String, detail: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+        Text(detail, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable
 private fun SettingsDialog(
     state: AppState,
@@ -2477,6 +2522,7 @@ private fun SettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TextButton(onClick = onPractice) { Text("Practice the controls") }
+                ConnectionHelp()
                 SettingToggle(
                     "Haptic feedback",
                     "Subtle touch feedback; off by default",

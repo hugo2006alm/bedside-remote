@@ -35,8 +35,11 @@ Required sensitivity adjustments and basic interaction feedback do not depend on
 ### First-use practice (#57)
 
 P1 · In development. Offer a local remote rehearsal before pairing, without blocking setup.
-Finishing or skipping hides the invitation; Settings always offers replay. Validate with
-assistive technology, large text and native UI tests before release.
+Finishing or skipping hides the invitation; Settings always offers replay. Optional connection
+help explains the full fingerprint comparison, temporary loss vs revoked access, and universal
+fallback without adding steps to the rehearsal. Native first-use persistence and help checks,
+assistive technology, large text and packaged upgrades must be validated before release.
+Teach automatic app following and manual app pinning when those controls are available.
 
 ## Ideas under evaluation — implementation not yet approved
 
