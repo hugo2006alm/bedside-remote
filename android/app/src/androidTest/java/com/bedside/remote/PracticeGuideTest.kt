@@ -25,7 +25,10 @@ class PracticeGuideTest {
                 stroke = { _, _ -> commands += "stroke" },
                 navigate = { _, _ -> commands += "navigate" },
                 desktopNavigate = { commands += "desktopNavigate" },
-                launchApp = { commands += "launchApp" },
+                launchApp = {
+                    commands += "launchApp"
+                    true
+                },
                 drag = { _, _, _ -> commands += "drag" },
                 media = { commands += "media" },
                 browser = { _, _, _ -> commands += "browser" },

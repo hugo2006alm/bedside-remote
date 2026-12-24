@@ -494,29 +494,80 @@ class RemoteAccessibilityTest {
 
     @Test
     fun gridButtonOpensDetectedMediaAppsOnConnectedComputer() {
-        var launched = ""
+        val spotify = MediaApp("spotify", "Spotify", "app")
+        val launched = mutableListOf<AppLaunchSelection>()
         compose.setContent {
             BedsideTheme {
                 RemoteContent(
                     AppState(
+                        selectedId = "desk",
                         status = ConnectionStatus.CONNECTED,
                         catalog =
                             AgentCatalog(
-                                apps =
-                                    listOf(
-                                        MediaApp("youtube", "YouTube", "browser"),
-                                        MediaApp("spotify", "Spotify", "app"),
-                                    )
+                                apps = listOf(MediaApp("youtube", "YouTube", "browser"), spotify)
                             ),
                     ),
-                    RemoteActions(launchApp = { launched = it }),
+                    RemoteActions(
+                        launchApp = {
+                            launched += it
+                            true
+                        }
+                    ),
                 )
             }
         }
         compose.onNodeWithContentDescription("Open media apps").performClick()
         compose.onNodeWithText("Open on your PC").assertExists()
         compose.onNodeWithText("Spotify").performClick()
-        assertEquals("spotify", launched)
+        compose.runOnIdle { assertEquals(listOf(AppLaunchSelection("desk", spotify)), launched) }
+    }
+
+    @Test
+    fun rejectedCatalogueChoiceStaysOpenAndNextTapUsesCurrentKind() {
+        val browser = MediaApp("netflix", "Netflix", "browser")
+        val app = MediaApp("netflix", "Netflix", "app")
+        val rendered =
+            mutableStateOf(
+                AppState(
+                    selectedId = "desk",
+                    status = ConnectionStatus.CONNECTED,
+                    catalog = AgentCatalog(apps = listOf(browser)),
+                )
+            )
+        val attempts = mutableListOf<AppLaunchSelection>()
+        var admit = false
+        compose.setContent {
+            BedsideTheme {
+                RemoteContent(
+                    rendered.value,
+                    RemoteActions(
+                        launchApp = {
+                            attempts += it
+                            admit
+                        }
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("Open media apps").performClick()
+        compose.onNodeWithText("Open on your PC").assertExists()
+        compose.onNodeWithText("Browser").assertExists()
+        compose.onNodeWithText("Netflix").performClick()
+        compose.onNodeWithText("Open on your PC").assertExists()
+        compose.runOnIdle {
+            assertEquals(listOf(AppLaunchSelection("desk", browser)), attempts)
+            rendered.value = rendered.value.copy(catalog = AgentCatalog(apps = listOf(app)))
+            admit = true
+        }
+        compose.onNodeWithText("App").assertExists()
+        compose.onNodeWithText("Netflix").performClick()
+        compose.onNodeWithText("Open on your PC").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(
+                listOf(AppLaunchSelection("desk", browser), AppLaunchSelection("desk", app)),
+                attempts,
+            )
+        }
     }
 
     @Test
