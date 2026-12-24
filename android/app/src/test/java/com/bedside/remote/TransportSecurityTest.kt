@@ -151,7 +151,7 @@ class TransportSecurityTest {
             server().use { second ->
                 val openedFirst = CountDownLatch(1)
                 val openedSecond = CountDownLatch(1)
-                val receivedSecond = CountDownLatch(1)
+                val receivedSecond = java.util.concurrent.LinkedBlockingQueue<String>()
                 val firstCommands = java.util.concurrent.atomic.AtomicInteger()
                 first.enqueue(
                     MockResponse()
@@ -184,16 +184,7 @@ class TransportSecurityTest {
                                 }
 
                                 override fun onMessage(webSocket: WebSocket, text: String) {
-                                    val message = WireJson.parseToJsonElement(text).jsonObject
-                                    if (
-                                        message["action"]?.jsonPrimitive?.content == "app.launch" &&
-                                            message["payload"]
-                                                ?.jsonObject
-                                                ?.get("appId")
-                                                ?.jsonPrimitive
-                                                ?.content == "youtube"
-                                    )
-                                        receivedSecond.countDown()
+                                    receivedSecond.add(text)
                                 }
 
                                 override fun onClosing(
@@ -251,11 +242,40 @@ class TransportSecurityTest {
                         listOf("input.pointer", "input.scroll", "input.click", "input.drag")) {
                         assertNull(transport.send(action, JsonObject(emptyMap()), "first"))
                     }
-                    transport.send(
-                        "app.launch",
-                        JsonObject(mapOf("appId" to JsonPrimitive("youtube"))),
+                    val installed = MediaApp("netflix", "Netflix", "app")
+                    val current = AppLaunchSelection("second", installed)
+                    val catalog = AgentCatalog(apps = listOf(installed))
+                    assertNull(
+                        transport.sendAppLaunch(AppLaunchSelection("first", installed)) { catalog }
                     )
-                    assertTrue(receivedSecond.await(5, TimeUnit.SECONDS))
+                    assertNull(
+                        transport.sendAppLaunch(
+                            AppLaunchSelection("second", installed.copy(kind = "browser"))
+                        ) {
+                            catalog
+                        }
+                    )
+                    assertNull(
+                        transport.sendAppLaunch(
+                            AppLaunchSelection("second", installed.copy(name = "Old name"))
+                        ) {
+                            catalog
+                        }
+                    )
+                    assertNull(transport.sendAppLaunch(current) { AgentCatalog() })
+                    assertNull(transport.sendAppLaunch(current) { null })
+                    assertNotNull(transport.sendAppLaunch(current) { catalog })
+                    val message =
+                        WireJson.parseToJsonElement(
+                                requireNotNull(receivedSecond.poll(5, TimeUnit.SECONDS))
+                            )
+                            .jsonObject
+                    assertEquals("app.launch", message["action"]?.jsonPrimitive?.content)
+                    assertEquals(
+                        JsonObject(mapOf("appId" to JsonPrimitive("netflix"))),
+                        message["payload"],
+                    )
+                    assertNull(receivedSecond.poll(200, TimeUnit.MILLISECONDS))
                     assertEquals(0, firstCommands.get())
                 } finally {
                     transport.disconnect()

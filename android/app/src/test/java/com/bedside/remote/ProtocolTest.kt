@@ -10,6 +10,25 @@ class ProtocolTest {
     @Serializable data class UrlCase(val url: String, val videoId: String?)
 
     @Test
+    fun renderedCatalogueRowRequiresExactCurrentComputerAndRow() {
+        val browser = MediaApp("netflix", "Netflix", "browser")
+        val installed = browser.copy(kind = "app")
+        val catalog = AgentCatalog(apps = listOf(installed))
+        val current = AppLaunchSelection("desk", installed)
+        assertTrue(current.admits("desk", true, catalog))
+        assertFalse(AppLaunchSelection("desk", browser).admits("desk", true, catalog))
+        assertFalse(
+            AppLaunchSelection("desk", installed.copy(name = "Old name"))
+                .admits("desk", true, catalog)
+        )
+        assertFalse(current.admits("other", true, catalog))
+        assertFalse(current.admits("desk", false, catalog))
+        assertFalse(current.admits("desk", true, AgentCatalog()))
+        assertFalse(current.admits("desk", true, null))
+        assertFalse(AppLaunchSelection(null, installed).admits(null, true, catalog))
+    }
+
+    @Test
     fun sharedYoutubeContractCorpus() {
         val source =
             javaClass.classLoader!!

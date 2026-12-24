@@ -749,6 +749,22 @@ class RemoteTransport(
             }
     }
 
+    // The catalog callback in this transport also runs under this lock. Read the
+    // current UI catalog here, so a replaced row or selected socket cannot race
+    // the local admission check and write. The wire still carries only appId.
+    @Synchronized
+    fun sendAppLaunch(
+        selection: AppLaunchSelection,
+        currentCatalog: () -> AgentCatalog?,
+    ): String? {
+        if (!selection.admits(computer?.deviceId, connected, currentCatalog())) return null
+        return send(
+            "app.launch",
+            JsonObject(mapOf("appId" to JsonPrimitive(selection.app.appId))),
+            expectedDeviceId = selection.deviceId,
+        )
+    }
+
     @Synchronized
     fun send(
         action: String,
