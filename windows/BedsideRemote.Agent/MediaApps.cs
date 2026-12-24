@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using BedsideRemote.Core;
 
 namespace BedsideRemote.Agent;
 
 public sealed record MediaApp(string AppId, string Name, string Kind);
-public sealed class MediaApps(Action<ProcessStartInfo>? start = null, Func<IEnumerable<string>>? storeIds = null)
+public sealed class MediaApps(Action<ProcessStartInfo>? start = null, Func<IEnumerable<string>>? storeIds = null,
+    Func<string>? localAppData = null)
 {
     private readonly object sync = new();
     private readonly Dictionary<string, (MediaApp App, string Target)> available = [];
@@ -20,7 +22,11 @@ public sealed class MediaApps(Action<ProcessStartInfo>? start = null, Func<IEnum
             Add("netflix", "Netflix", "microsoft-edge:https://www.netflix.com/", "browser");
             ReadStoreApps();
             Find("spotify", "Spotify", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Spotify", "Spotify.exe"));
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var local = localAppData?.Invoke() ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            // Prefer the official v5 shell at its exact default path. All existing
+            // legacy candidates are retained when the modern shell is absent.
+            var modernStremio = StremioInstall.SelectDefaultShell(local, File.Exists);
+            if (modernStremio != null) Find("stremio", "Stremio", modernStremio);
             foreach (var folder in new[] { "Programs/LNV/Stremio-4", "Programs/LNV/Stremio-5", "Programs/Stremio", "Programs/stremio", "Smart Code ltd/Stremio" })
                 Find("stremio", "Stremio", Path.Combine(local, folder, "stremio.exe"));
             FindRegistered("stremio", "Stremio", "stremio.exe");
