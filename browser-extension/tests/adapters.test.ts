@@ -205,6 +205,173 @@ test('YouTube controls stay on the visible watch video, not a miniplayer or adve
   dom.window.close();
 });
 
+function visibleLayout(element: Element) {
+  Object.defineProperty(element, 'getClientRects', { value: () => [{ width: 10, height: 10 }] });
+}
+
+function addedVideo(doc: Document, owner: Element, readyState = 4) {
+  const video = doc.createElement('video');
+  owner.append(video); visibleLayout(video);
+  let paused = true;
+  Object.defineProperties(video, {
+    readyState: { value: readyState }, duration: { value: 120 }, paused: { get: () => paused },
+    seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+    play: { value: async () => { paused = false; } }, pause: { value: () => { paused = true; } }
+  });
+  return video;
+}
+
+test('YouTube route-specific owner ignores a retained playing watch video when active Shorts take over', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const shortOwner = doc.createElement('ytd-reel-video-renderer');
+  shortOwner.setAttribute('is-active', ''); doc.body.append(shortOwner); visibleLayout(shortOwner);
+  const short = addedVideo(doc, shortOwner);
+  try {
+    await adapter.execute('playPause'); assert.equal(video.paused, false);
+    assert.equal(adapter.video(), video, 'watch route admits only its watch player');
+    dom.window.history.pushState({}, '', '/shorts/abcdefghijk');
+    assert.equal(adapter.video(), short, 'retained playing watch player must not win Shorts selection');
+    await adapter.execute('playPause'); assert.equal(short.paused, false);
+    const duplicate = doc.createElement('ytd-reel-video-renderer');
+    duplicate.setAttribute('is-active', ''); doc.body.append(duplicate); visibleLayout(duplicate);
+    const otherShort = addedVideo(doc, duplicate, 0);
+    assert.equal(adapter.video(), null, 'two visible active owners are ambiguous even while one is loading');
+    assert.deepEqual(adapter.state(false).capabilities, []);
+    await assert.rejects(adapter.execute('playPause'), /unavailable/);
+    assert.equal(short.paused, false); assert.equal(otherShort.paused, true);
+    duplicate.remove(); shortOwner.removeAttribute('is-active');
+    assert.equal(adapter.video(), null, 'no verified active Shorts owner: do not fall back to watch');
+  } finally { dom.window.close(); }
+});
+
+test('YouTube route-specific owner rejects ambiguous watch targets, invalid routes and nonready videos', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const duplicate = doc.createElement('div'); duplicate.id = 'movie_player'; doc.body.append(duplicate); visibleLayout(duplicate);
+  addedVideo(doc, duplicate);
+  try {
+    assert.equal(adapter.video(), null);
+    duplicate.hidden = true;
+    assert.equal(adapter.video(), video, 'known hidden owner does not create ambiguity');
+    const loading = addedVideo(doc, video.parentElement!, 0);
+    assert.equal(adapter.video(), null, 'one visible media element must be established, not ranked');
+    loading.remove(); assert.equal(adapter.video(), video);
+    for (const route of ['/watch', '/watch?v=abcdefghijk&v=dQw4w9WgXcQ', '/shorts/not-an-id', '/live/not-an-id']) {
+      dom.window.history.pushState({}, '', route); assert.equal(adapter.video(), null, route);
+    }
+    dom.window.history.pushState({}, '', '/live/dQw4w9WgXcQ');
+    Object.defineProperty(video, 'duration', { value: Infinity });
+    assert.equal(adapter.video(), video); assert.equal(adapter.state(false).capabilities.includes('seek'), false);
+    dom.window.history.pushState({}, '', '/embed/dQw4w9WgXcQ');
+    assert.equal(adapter.video(), video);
+    Object.defineProperty(video, 'readyState', { value: 0 });
+    assert.equal(adapter.video(), null); assert.deepEqual(adapter.state(false).capabilities, []);
+  } finally { dom.window.close(); }
+});
+
+test('YouTube route-specific owner requires one verifiable captions control in the same player', async () => {
+  const { dom, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const button = doc.querySelector<HTMLButtonElement>('.ytp-subtitles-button')!;
+  try {
+    button.removeAttribute('aria-pressed');
+    assert.equal(adapter.state(false).capabilities.includes('subtitles'), false);
+    await assert.rejects(adapter.execute('subtitles'), /unavailable/);
+    button.setAttribute('aria-pressed', 'false');
+    const other = button.cloneNode() as HTMLButtonElement; visibleLayout(other); button.after(other);
+    assert.equal(adapter.state(false).capabilities.includes('subtitles'), false);
+    await assert.rejects(adapter.execute('subtitles'), /unavailable/);
+    other.hidden = true;
+    button.addEventListener('click', () => button.setAttribute('aria-pressed', 'true'));
+    assert.equal(adapter.state(false).capabilities.includes('subtitles'), true);
+    await adapter.execute('subtitles'); assert.equal(button.getAttribute('aria-pressed'), 'true');
+  } finally { dom.window.close(); }
+});
+
+test('YouTube route-specific owner must own fullscreen before remote exit can be offered or executed', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const unrelated = doc.createElement('div'); doc.body.append(unrelated);
+  let fullscreen: Element | null = unrelated; let exits = 0;
+  Object.defineProperty(doc, 'fullscreenElement', { get: () => fullscreen });
+  doc.exitFullscreen = async () => { exits++; fullscreen = null; };
+  try {
+    assert.equal(adapter.state(false).capabilities.includes('fullscreen'), false);
+    await assert.rejects(adapter.execute('fullscreen'), /selected player/); assert.equal(exits, 0);
+    fullscreen = video.parentElement; assert.equal(adapter.state(false).capabilities.includes('fullscreen'), true);
+    await adapter.execute('fullscreen'); assert.equal(exits, 1);
+    fullscreen = video; await adapter.execute('fullscreen'); assert.equal(exits, 2);
+    fullscreen = doc.body; assert.equal(adapter.state(false).capabilities.includes('fullscreen'), false);
+  } finally { dom.window.close(); }
+});
+
+test('YouTube retained media mismatching an explicit initial route marker stays unavailable after a marker-only update', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const owner = doc.querySelector('#movie_player')!;
+  let source = 'blob:old-fixture';
+  Object.defineProperty(video, 'currentSrc', { get: () => source });
+  try {
+    owner.setAttribute('video-id', 'abcdefghijk');
+    assert.equal(adapter.video(), null, 'the first observed DOM explicitly disagrees with the selected URL');
+    owner.setAttribute('video-id', 'dQw4w9WgXcQ');
+    assert.equal(adapter.video(), null, 'relabeling the same retained media cannot admit it');
+    source = 'blob:new-fixture'; assert.equal(adapter.video(), video);
+  } finally { dom.window.close(); }
+});
+
+for (const failed of [false, true]) {
+  test(`YouTube ${failed ? 'failed' : 'loading'} same-route source does not replace the last ready source observation`, async () => {
+    const { dom, video, adapter } = await fixture('youtube');
+    const doc = dom.window.document;
+    const owner = doc.querySelector('#movie_player')!;
+    let source = 'blob:old-fixture', readiness = 4, mediaError: object | null = null;
+    Object.defineProperties(video, {
+      currentSrc: { get: () => source }, readyState: { get: () => readiness }, error: { get: () => mediaError }
+    });
+    try {
+      owner.setAttribute('video-id', 'dQw4w9WgXcQ');
+      assert.equal(adapter.video(), video);
+      source = 'blob:provisional-fixture'; readiness = failed ? 4 : 0; mediaError = failed ? { code: 3 } : null;
+      assert.equal(adapter.video(), null, 'a provisional source is observed before the URL changes');
+      dom.window.history.pushState({}, '', '/watch?v=abcdefghijk');
+      owner.setAttribute('video-id', 'abcdefghijk');
+      source = 'blob:old-fixture'; readiness = 4; mediaError = null;
+      assert.equal(adapter.video(), null, 'last known ready source belongs to the previous route');
+      source = 'blob:confirmed-fixture'; assert.equal(adapter.video(), video);
+    } finally { dom.window.close(); }
+  });
+}
+
+test('YouTube retained media can exit fullscreen on a same-player inner wrapper containing the video', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  const doc = dom.window.document;
+  const wrapper = doc.createElement('div'); wrapper.className = 'html5-video-container'; visibleLayout(wrapper);
+  video.parentElement!.append(wrapper); wrapper.append(video);
+  let fullscreen: Element | null = wrapper; let exits = 0;
+  Object.defineProperty(doc, 'fullscreenElement', { get: () => fullscreen });
+  doc.exitFullscreen = async () => { exits++; fullscreen = null; };
+  try {
+    assert.equal(adapter.video(), video);
+    assert.equal(adapter.state(false).capabilities.includes('fullscreen'), true);
+    await adapter.execute('fullscreen'); assert.equal(exits, 1);
+  } finally { dom.window.close(); }
+});
+
+test('YouTube route-specific owner does not rank two ready Music media nodes', async () => {
+  const { dom, video, adapter } = await fixture('youtube');
+  dom.reconfigure({ url: 'https://music.youtube.com/watch?v=abcdefghijk' });
+  video.classList.add('html5-main-video');
+  try {
+    assert.equal(adapter.video(), video);
+    const other = addedVideo(dom.window.document, dom.window.document.body); other.classList.add('html5-main-video');
+    assert.equal(adapter.video(), null);
+    await assert.rejects(adapter.execute('playPause'), /unavailable/);
+    assert.equal(video.paused, true); assert.equal(other.paused, true);
+  } finally { dom.window.close(); }
+});
+
 test('YouTube confirms subtitles even when the SPA replaces the control', async () => {
   const { dom, adapter } = await fixture('youtube');
   const button = dom.window.document.querySelector('.ytp-subtitles-button')!;
