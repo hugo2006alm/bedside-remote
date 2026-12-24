@@ -25,9 +25,20 @@ adb shell dumpsys package com.bedside.remote > "$output/package.txt"
 adb logcat -c || exit 1
 adb shell am force-stop com.bedside.remote
 adb shell am start -W -n com.bedside.remote/.MainActivity || exit 1
-# UI Automator waits for an idle window; inspect the actual initial screen.
-adb shell uiautomator dump /sdcard/bedside-view.xml || exit 1
-adb pull /sdcard/bedside-view.xml "$output/view.xml" || exit 1
+# The exact APK must own the visible hierarchy, not just have a running process.
+# Capture before and after the screenshot. Never dismiss a system dialog or
+# replace failed evidence; a launcher ANR can otherwise look like a valid PNG.
+capture_hierarchy() {
+  local target="$1" remote="$2" stage="$3"
+  rm -f -- "$target" || return 1
+  adb shell rm -f "$remote" || return 1
+  adb shell uiautomator dump "$remote" || return 1
+  adb pull "$remote" "$target" || return 1
+  python3 "$(dirname "$0")/validate-android-hierarchy.py" "$target" "$stage"
+}
+
+hierarchy_status=0
+capture_hierarchy "$output/view.xml" /sdcard/bedside-view.xml before-screenshot || hierarchy_status=$?
 # ADB screenshot capture can transiently fail after the activity becomes idle.
 # Stream directly to a fresh host file (no stale device-side screenshot/pull),
 # retry only this evidence capture and require a complete valid PNG.
@@ -57,10 +68,14 @@ capture_screenshot() {
 # Preserve both process and crash evidence even if screenshot capture fails.
 capture_status=0
 capture_screenshot "$output/remote.png" || capture_status=$?
+after_hierarchy_status=0
+capture_hierarchy "$output/view-after.xml" /sdcard/bedside-view-after.xml after-screenshot || after_hierarchy_status=$?
 pid_status=0
 adb shell pidof com.bedside.remote || pid_status=$?
 adb logcat -d -s AndroidRuntime:E > "$output/crashes.txt" || { echo 'Could not read runtime crash evidence.' >&2; exit 1; }
 if grep -q 'FATAL EXCEPTION' "$output/crashes.txt"; then echo 'Distribution app reported a fatal runtime exception.' >&2; exit 1; fi
 if [[ "$pid_status" -ne 0 ]]; then echo 'Distribution app process is not running.' >&2; exit 1; fi
-if [[ "$capture_status" -ne 0 ]]; then exit "$capture_status"; fi
-exit "$test_status"
+if [[ "$test_status" -ne 0 ]]; then exit "$test_status"; fi
+if [[ "$hierarchy_status" -ne 0 ]]; then exit "$hierarchy_status"; fi
+if [[ "$after_hierarchy_status" -ne 0 ]]; then exit "$after_hierarchy_status"; fi
+exit "$capture_status"
