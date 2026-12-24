@@ -417,10 +417,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             )
     }
 
-    fun launchApp(appId: String) {
-        if (mutableState.value.catalog.apps.none { it.appId == appId }) return
-        command("app.launch", "appId" to JsonPrimitive(appId))
-    }
+    fun launchApp(selection: AppLaunchSelection): Boolean =
+        transport.sendAppLaunch(selection) {
+            val current = mutableState.value
+            current.catalog.takeIf { current.connected && current.selectedId == selection.deviceId }
+        } != null
 
     fun drag(device: String?, phase: String, dx: Float, dy: Float) {
         if ("drag" !in mutableState.value.catalog.controls) return

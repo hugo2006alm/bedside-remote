@@ -60,7 +60,7 @@ data class RemoteActions(
     val stroke: (String, List<String>) -> Unit = { _, _ -> },
     val navigate: (BrowserBinding?, String) -> Unit = { _, _ -> },
     val desktopNavigate: (String) -> Unit = key,
-    val launchApp: (String) -> Unit = {},
+    val launchApp: (AppLaunchSelection) -> Boolean = { false },
     val drag: (String, Float, Float) -> Unit = { _, _, _ -> },
     val media: (String) -> Unit = {},
     val browser: (BrowserBinding?, String, Double?) -> Unit = { _, _, _ -> },
@@ -104,7 +104,7 @@ fun BedsideApp(state: AppState, model: RemoteViewModel) {
                 stroke = { key, mods -> if (currentComputer()) model.stroke(key, mods) },
                 navigate = { binding, key -> if (currentComputer()) model.navigate(binding, key) },
                 desktopNavigate = { key -> if (currentComputer()) model.desktopNavigate(key) },
-                launchApp = { app -> if (currentComputer()) model.launchApp(app) },
+                launchApp = { selection -> currentComputer() && model.launchApp(selection) },
                 drag = { phase, dx, dy -> model.drag(device, phase, dx, dy) },
                 media = { command -> if (currentComputer()) model.media(command) },
                 browser = { binding, command, position ->
@@ -1154,12 +1154,11 @@ private fun MediaAppsDialog(
                 if (state.catalog.apps.isEmpty())
                     Text("Update the Windows agent and reconnect to load its media apps.")
                 state.catalog.apps.forEach { app ->
+                    val selection = AppLaunchSelection(state.selectedId, app)
                     OutlinedButton(
-                        onClick = {
-                            actions.launchApp(app.appId)
-                            dismiss()
-                        },
-                        enabled = state.connected,
+                        onClick = { if (actions.launchApp(selection)) dismiss() },
+                        enabled =
+                            selection.admits(state.selectedId, state.connected, state.catalog),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(
