@@ -183,6 +183,10 @@ fun RemoteContent(
         remember(presentationPrefs) {
             mutableStateOf(presentationPrefs.getBoolean("ambientAnimation", true))
         }
+    var prioritizeEpisodeActions by
+        remember(presentationPrefs) {
+            mutableStateOf(presentationPrefs.getBoolean("prioritizeEpisodeActions", false))
+        }
     val systemMotion = rememberSystemMotion()
     var resumed by remember { mutableStateOf(false) }
     var browserSurfaceRequested by remember { mutableStateOf(false) }
@@ -376,6 +380,7 @@ fun RemoteContent(
                             onGuide = { guide = true },
                             showGuide = !guideSeen && state.computers.isEmpty() && !state.connected,
                             onBrowserSurface = { browserSurfaceRequested = it },
+                            prioritizeEpisodeActions = prioritizeEpisodeActions,
                             motion =
                                 PresentationMotion(
                                     visible = resumed && showFocus,
@@ -406,6 +411,11 @@ fun RemoteContent(
                 onAmbientEnabled = {
                     ambientEnabled = it
                     presentationPrefs.edit().putBoolean("ambientAnimation", it).apply()
+                },
+                prioritizeEpisodeActions = prioritizeEpisodeActions,
+                onPrioritizeEpisodeActions = {
+                    prioritizeEpisodeActions = it
+                    presentationPrefs.edit().putBoolean("prioritizeEpisodeActions", it).apply()
                 },
                 checkUpdate = { updatesScope.launch { checkUpdate(true) } },
                 onPractice = {
@@ -553,6 +563,7 @@ private fun RemoteScreen(
     onGuide: () -> Unit,
     showGuide: Boolean,
     onBrowserSurface: (Boolean) -> Unit,
+    prioritizeEpisodeActions: Boolean,
     motion: PresentationMotion,
 ) {
     val device = state.selectedId
@@ -635,6 +646,7 @@ private fun RemoteScreen(
                         ),
                         modifier = Modifier.fillMaxSize(),
                         heroHeight = playbackHeroHeight,
+                        prioritizeEpisodeActions = prioritizeEpisodeActions,
                         motion = presentation,
                         onInteraction = { interactions["playback"] = it },
                         onNavigation = {
@@ -1384,6 +1396,7 @@ internal fun PlaybackPanel(
     actions: RemoteActions,
     modifier: Modifier = Modifier,
     heroHeight: Dp = 190.dp,
+    prioritizeEpisodeActions: Boolean = false,
     motion: PresentationMotion =
         PresentationMotion(false, false, false, false, false, true, false, false),
     onInteraction: (Boolean) -> Unit = {},
@@ -1489,6 +1502,61 @@ internal fun PlaybackPanel(
                     seeking != null || sliderDragged || sliderPressed || pressing.values.any { it }
                 LaunchedEffect(held) { contentHeld = held }
                 val caps = playback.capabilities
+                val contextActions: @Composable () -> Unit = {
+                    val contextual = buildList {
+                        if ("skipIntro" in caps) add("skipIntro" to "Skip intro")
+                        if ("skipRecap" in caps) add("skipRecap" to "Skip recap")
+                        if (playback.platform == "netflix") {
+                            if ("audio" in caps || "subtitles" in caps)
+                                add(
+                                    (if ("audio" in caps) "audio" else "subtitles") to
+                                        "Audio & subtitles"
+                                )
+                        } else {
+                            if ("subtitles" in caps) add("subtitles" to "Subtitles")
+                            if ("audio" in caps) add("audio" to "Audio")
+                        }
+                        if ("nextEpisode" in caps) add("nextEpisode" to "Next episode")
+                    }
+                    val skip = contextual.filter { it.first in setOf("skipIntro", "skipRecap") }
+                    skip.forEach { (command, label) ->
+                        key(command) {
+                            ContextAction(
+                                label,
+                                enabled,
+                                Modifier.fillMaxWidth(),
+                                Icons.Rounded.FastForward,
+                                accent = true,
+                                onPress = { pressing[command] = it },
+                            ) {
+                                actions.browser(binding, command, null)
+                            }
+                        }
+                    }
+                    val secondary = contextual.filterNot { it in skip }
+                    val largeText = LocalDensity.current.fontScale >= 1.5f
+                    secondary.chunked(if (largeText) 1 else 2).forEach { group ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            group.forEach { (command, label) ->
+                                key(command) {
+                                    ContextAction(
+                                        label,
+                                        enabled,
+                                        Modifier.weight(1f),
+                                        if (command == "nextEpisode") Icons.Rounded.SkipNext
+                                        else Icons.Rounded.Subtitles,
+                                        onPress = { pressing[command] = it },
+                                    ) {
+                                        actions.browser(binding, command, null)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 val seekable = browserSeekAvailable(caps, playback.duration)
                 LaunchedEffect(seekable, motion.visible, choosingTab) {
                     if (!seekable || !motion.visible || choosingTab) {
@@ -1496,6 +1564,7 @@ internal fun PlaybackPanel(
                         gestureBinding = null
                     }
                 }
+                if (prioritizeEpisodeActions) contextActions()
                 if (seekable || "playPause" in caps) {
                     BoxWithConstraints(
                         Modifier.fillMaxWidth()
@@ -1614,59 +1683,7 @@ internal fun PlaybackPanel(
                     )
                 } else if (playback.duration <= 0 || !playback.duration.isFinite())
                     Text("Live or duration unavailable", style = MaterialTheme.typography.bodySmall)
-                val contextual = buildList {
-                    if ("skipIntro" in caps) add("skipIntro" to "Skip intro")
-                    if ("skipRecap" in caps) add("skipRecap" to "Skip recap")
-                    if (playback.platform == "netflix") {
-                        if ("audio" in caps || "subtitles" in caps)
-                            add(
-                                (if ("audio" in caps) "audio" else "subtitles") to
-                                    "Audio & subtitles"
-                            )
-                    } else {
-                        if ("subtitles" in caps) add("subtitles" to "Subtitles")
-                        if ("audio" in caps) add("audio" to "Audio")
-                    }
-                    if ("nextEpisode" in caps) add("nextEpisode" to "Next episode")
-                }
-                val skip = contextual.filter { it.first in setOf("skipIntro", "skipRecap") }
-                skip.forEach { (command, label) ->
-                    key(command) {
-                        ContextAction(
-                            label,
-                            enabled,
-                            Modifier.fillMaxWidth(),
-                            Icons.Rounded.FastForward,
-                            accent = true,
-                            onPress = { pressing[command] = it },
-                        ) {
-                            actions.browser(binding, command, null)
-                        }
-                    }
-                }
-                val secondary = contextual.filterNot { it in skip }
-                val largeText = LocalDensity.current.fontScale >= 1.5f
-                secondary.chunked(if (largeText) 1 else 2).forEach { group ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        group.forEach { (command, label) ->
-                            key(command) {
-                                ContextAction(
-                                    label,
-                                    enabled,
-                                    Modifier.weight(1f),
-                                    if (command == "nextEpisode") Icons.Rounded.SkipNext
-                                    else Icons.Rounded.Subtitles,
-                                    onPress = { pressing[command] = it },
-                                ) {
-                                    actions.browser(binding, command, null)
-                                }
-                            }
-                        }
-                    }
-                }
+                if (!prioritizeEpisodeActions) contextActions()
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2462,6 +2479,8 @@ private fun SettingsDialog(
     updateStatus: String?,
     ambientEnabled: Boolean,
     onAmbientEnabled: (Boolean) -> Unit,
+    prioritizeEpisodeActions: Boolean,
+    onPrioritizeEpisodeActions: (Boolean) -> Unit,
     checkUpdate: () -> Unit,
     onPractice: () -> Unit,
     onDismiss: () -> Unit,
@@ -2494,6 +2513,12 @@ private fun SettingsDialog(
                     "Subtle light while this remote is visible and idle; pauses in power saver",
                     ambientEnabled,
                     onAmbientEnabled,
+                )
+                SettingToggle(
+                    "Show episode actions first",
+                    "Keep available episode and contextual actions above playback controls",
+                    prioritizeEpisodeActions,
+                    onPrioritizeEpisodeActions,
                 )
                 SettingToggle(
                     "Light appearance",

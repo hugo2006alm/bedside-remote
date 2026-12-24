@@ -499,6 +499,110 @@ class RemoteAccessibilityTest {
     }
 
     @Test
+    fun episodePriorityMovesOnlyAvailableControlsAndRetainsCapturedBinding() {
+        val first = BrowserBinding("first", "session:1", "route:first")
+        val playback =
+            Playback(
+                platform = "netflix",
+                tabId = 1,
+                title = "Episode",
+                paused = true,
+                position = 10.0,
+                duration = 60.0,
+                ended = false,
+                capabilities = listOf("playPause", "seek", "skipIntro", "audio", "subtitles"),
+            )
+        val priority = mutableStateOf(false)
+        val state =
+            mutableStateOf(
+                AppState(
+                    status = ConnectionStatus.CONNECTED,
+                    remote = RemoteState(extensionConnected = true, playback = playback),
+                    browserControl = BrowserControlState(true, first, playback),
+                )
+            )
+        val calls = mutableListOf<Triple<BrowserBinding?, String, Double?>>()
+        compose.setContent {
+            BedsideTheme {
+                PlaybackPanel(
+                    state.value,
+                    RemoteActions(
+                        browser = { binding, command, position ->
+                            calls += Triple(binding, command, position)
+                        }
+                    ),
+                    prioritizeEpisodeActions = priority.value,
+                )
+            }
+        }
+        val play = compose.onNodeWithContentDescription("Play browser")
+        val skip = compose.onNodeWithText("Skip intro")
+        assertEquals(
+            true,
+            play.fetchSemanticsNode().positionInRoot.y < skip.fetchSemanticsNode().positionInRoot.y,
+        )
+        compose.runOnIdle { priority.value = true }
+        assertEquals(
+            true,
+            skip.fetchSemanticsNode().positionInRoot.y < play.fetchSemanticsNode().positionInRoot.y,
+        )
+        compose.onNodeWithText("Skip recap").assertDoesNotExist()
+        compose.onNodeWithText("Next episode").assertDoesNotExist()
+        compose.onNodeWithText("Audio & subtitles").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(Triple(first, "audio", null)), calls)
+            priority.value = false
+        }
+        compose.onNodeWithText("Audio & subtitles").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, calls.size)
+            state.value = state.value.copy(browserControl = BrowserControlState(guarded = true))
+        }
+        compose.onNodeWithText("Audio & subtitles").assertDoesNotExist()
+        compose.onNodeWithText("Browser controls unavailable.", substring = true).assertExists()
+    }
+
+    @Test
+    fun episodePriorityPreferenceDefaultsOffAndSurvivesAStoreReload() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("bedside-presentation-v1", 0)
+        val old = prefs.all["prioritizeEpisodeActions"] as? Boolean
+        val instance = androidx.compose.runtime.mutableIntStateOf(0)
+        prefs.edit().remove("prioritizeEpisodeActions").commit()
+        try {
+            compose.setContent {
+                androidx.compose.runtime.key(instance.intValue) {
+                    BedsideTheme { RemoteContent(AppState(), RemoteActions()) }
+                }
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            compose
+                .onNodeWithContentDescription("Show episode actions first")
+                .performScrollTo()
+                .assertIsOff()
+                .performClick()
+                .assertIsOn()
+            compose.runOnIdle {
+                check(prefs.edit().commit())
+                assertEquals(true, prefs.getBoolean("prioritizeEpisodeActions", false))
+                instance.intValue++
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            compose
+                .onNodeWithContentDescription("Show episode actions first")
+                .performScrollTo()
+                .assertIsOn()
+        } finally {
+            val edit = prefs.edit()
+            if (old == null) edit.remove("prioritizeEpisodeActions")
+            else edit.putBoolean("prioritizeEpisodeActions", old)
+            edit.commit()
+        }
+    }
+
+    @Test
     fun dpadExposesNamedTouchTargetsAndSendsCorrectKey() {
         var key = ""
         compose.setContent { BedsideTheme { DPad(true) { key = it } } }
