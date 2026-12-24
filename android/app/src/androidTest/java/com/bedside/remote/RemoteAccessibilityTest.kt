@@ -504,11 +504,7 @@ class RemoteAccessibilityTest {
                         status = ConnectionStatus.CONNECTED,
                         catalog =
                             AgentCatalog(
-                                apps =
-                                    listOf(
-                                        MediaApp("youtube", "YouTube", "browser"),
-                                        spotify,
-                                    )
+                                apps = listOf(MediaApp("youtube", "YouTube", "browser"), spotify)
                             ),
                     ),
                     RemoteActions(
@@ -523,9 +519,7 @@ class RemoteAccessibilityTest {
         compose.onNodeWithContentDescription("Open media apps").performClick()
         compose.onNodeWithText("Open on your PC").assertExists()
         compose.onNodeWithText("Spotify").performClick()
-        compose.runOnIdle {
-            assertEquals(listOf(AppLaunchSelection("desk", spotify)), launched)
-        }
+        compose.runOnIdle { assertEquals(listOf(AppLaunchSelection("desk", spotify)), launched) }
     }
 
     @Test

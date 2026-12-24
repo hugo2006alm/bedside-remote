@@ -753,10 +753,7 @@ class RemoteTransport(
     // current UI catalog here, so a replaced row or selected socket cannot race
     // the local admission check and write. The wire still carries only appId.
     @Synchronized
-    fun sendAppLaunch(
-        selection: AppLaunchSelection,
-        currentCatalog: () -> AgentCatalog?,
-    ): String? {
+    fun sendAppLaunch(selection: AppLaunchSelection, currentCatalog: () -> AgentCatalog?): String? {
         if (!selection.admits(computer?.deviceId, connected, currentCatalog())) return null
         return send(
             "app.launch",

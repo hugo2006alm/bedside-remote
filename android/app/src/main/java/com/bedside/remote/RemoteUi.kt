@@ -1157,7 +1157,8 @@ private fun MediaAppsDialog(
                     val selection = AppLaunchSelection(state.selectedId, app)
                     OutlinedButton(
                         onClick = { if (actions.launchApp(selection)) dismiss() },
-                        enabled = selection.admits(state.selectedId, state.connected, state.catalog),
+                        enabled =
+                            selection.admits(state.selectedId, state.connected, state.catalog),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(
