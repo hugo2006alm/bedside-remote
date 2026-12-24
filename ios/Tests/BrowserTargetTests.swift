@@ -40,6 +40,36 @@ final class BrowserTargetTests: XCTestCase {
         XCTAssertFalse(BrowserWireAdmission.rejectsRawRelativeSeek("media.command", command: "playPause"))
     }
 
+    func testCatalogPreservesBrowserAndInstalledKindsForAllKnownApps() throws {
+        let body = #"{"version":1,"controls":[],"apps":[{"appId":"youtube","name":"YouTube","kind":"browser"},{"appId":"netflix","name":"Netflix","kind":"browser"},{"appId":"spotify","name":"Spotify","kind":"app"},{"appId":"stremio","name":"Stremio","kind":"app"},{"appId":"vlc","name":"VLC","kind":"app"}]}"#
+        let catalog = try Catalog.decode(Data(body.utf8))
+        XCTAssertEqual(catalog.apps.map(\.appId), ["youtube", "netflix", "spotify", "stremio", "vlc"])
+        XCTAssertEqual(catalog.apps.map(\.kind), [.browser, .browser, .app, .app, .app])
+        XCTAssertEqual(catalog.apps.map { $0.kind.displayLabel }, ["Browser", "Browser", "App", "App", "App"])
+        XCTAssertEqual(catalog.apps.map { $0.kind.accessibilityLabel }, ["Browser destination", "Browser destination", "Installed app", "Installed app", "Installed app"])
+        let installed = try Catalog.decode(Data(body.replacingOccurrences(of: #""name":"Netflix","kind":"browser""#, with: #""name":"Netflix","kind":"app""#).utf8))
+        XCTAssertEqual(installed.apps.map(\.kind), [.browser, .app, .app, .app, .app])
+        // Missing, malformed, unknown or duplicate targets must not produce selectable rows.
+        XCTAssertThrowsError(try Catalog.decode(Data(body.replacingOccurrences(of: #","kind":"browser""#, with: "").utf8)))
+        XCTAssertThrowsError(try Catalog.decode(Data(body.replacingOccurrences(of: #""kind":"browser""#, with: #""kind":true"#).utf8)))
+        XCTAssertThrowsError(try Catalog.decode(Data(body.replacingOccurrences(of: #""appId":"vlc""#, with: #""appId":"spotify""#).utf8)))
+        XCTAssertThrowsError(try Catalog.decode(Data(body.replacingOccurrences(of: #""appId":"vlc""#, with: #""appId":"other""#).utf8)))
+    }
+
+    func testCatalogLaunchSelectionRequiresCurrentDeviceAndUnchangedRow() {
+        let browser = Catalog.App(appId: "netflix", name: "Netflix", kind: .browser)
+        let installed = Catalog.App(appId: "netflix", name: "Netflix", kind: .app)
+        let catalog = Catalog(version: 1, controls: [], apps: [browser])
+        let selection = AppLaunchSelection(deviceID: "A", app: browser)
+        XCTAssertTrue(selection.admits(selectedDeviceID: "A", connected: true, catalog: catalog))
+        XCTAssertFalse(selection.admits(selectedDeviceID: "B", connected: true, catalog: catalog))
+        XCTAssertFalse(selection.admits(selectedDeviceID: "A", connected: false, catalog: catalog))
+        XCTAssertFalse(selection.admits(selectedDeviceID: "A", connected: true, catalog: nil))
+        XCTAssertFalse(selection.admits(selectedDeviceID: "A", connected: true, catalog: Catalog(version: 1, controls: [], apps: [])))
+        XCTAssertFalse(selection.admits(selectedDeviceID: "A", connected: true, catalog: Catalog(version: 1, controls: [], apps: [installed])))
+        XCTAssertFalse(AppLaunchSelection(deviceID: nil, app: browser).admits(selectedDeviceID: nil, connected: true, catalog: catalog))
+    }
+
     func testTargetMustMatchSelectedSocketPlayback() throws {
         let target = try XCTUnwrap(BrowserTarget.decode(body(route: route)))
         XCTAssertTrue(target.matches(selectedSession: "peer:1", selectedPlayback: target.playback))

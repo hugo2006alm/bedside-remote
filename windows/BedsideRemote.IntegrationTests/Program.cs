@@ -97,6 +97,29 @@ foreach (var (ids, expected) in new (string[], string?)[]
         "Catalogue kind and exact Netflix launch target agree, independently of enumeration order.");
 }
 launchedApps.Clear();
+// Only zero-byte synthetic discovery fixtures. The injected launch callback records the
+// exact ProcessStartInfo; no executable or real media session is started.
+var syntheticStremio = Path.Combine(Path.GetTempPath(), "Bedside-Stremio-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var modern = Path.Combine(syntheticStremio, "Programs", "Stremio", "stremio-shell-ng.exe");
+    var legacy = Path.Combine(syntheticStremio, "Programs", "LNV", "Stremio-4", "stremio.exe");
+    Directory.CreateDirectory(Path.GetDirectoryName(modern)!);
+    Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+    File.WriteAllBytes(modern, Array.Empty<byte>());
+    File.WriteAllBytes(legacy, Array.Empty<byte>());
+    var starts = new List<System.Diagnostics.ProcessStartInfo>();
+    var currentStremio = new MediaApps(starts.Add, () => [], () => syntheticStremio);
+    Check(currentStremio.List().Count(x => x.AppId == "stremio" && x.Kind == "app") == 1, "Exactly one Stremio catalogue item with both versions");
+    currentStremio.Launch("stremio");
+    Check(starts.Single().FileName == modern && starts.Single().Arguments.Length == 0, "Explicit launch prefers exact official v5 shell, no arbitrary arguments");
+    File.Delete(modern);
+    starts.Clear();
+    var olderStremio = new MediaApps(starts.Add, () => [], () => syntheticStremio);
+    olderStremio.Launch("stremio");
+    Check(starts.Single().FileName == legacy, "Legacy Stremio launch remains available when the official v5 shell is absent");
+}
+finally { Directory.Delete(syntheticStremio, recursive: true); }
 var spotifyCatalog = new MediaApps(launchedApps.Add, () => [spotifyStore, netflixCurrent]);
 spotifyCatalog.Launch(spotifyCatalog.List().Single(app => app.AppId == "spotify").AppId);
 Check(launchedApps.Single().Arguments == @"shell:AppsFolder\" + spotifyStore, "The existing Spotify Store target is preserved.");
