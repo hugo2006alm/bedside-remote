@@ -129,6 +129,18 @@ Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState)).GetProperty("tab
 Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("routeId").ValueKind == JsonValueKind.Null, "Unknown route explicit null");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal))), "Routed state requires route field");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("browser.routedState", "browser.state", StringComparison.Ordinal))), "Legacy state shape unchanged");
+var fixtureRoot = Path.Combine(Path.GetTempPath(), "Synthetic-CurrentUser");
+var officialShell = Path.Combine(fixtureRoot, "Programs", "Stremio", "stremio-shell-ng.exe");
+var stremioProbes = new List<string>();
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, path => { stremioProbes.Add(path); return path == officialShell; }) == officialShell
+    && stremioProbes.SequenceEqual([officialShell]), "Official v5 current-user shell lookup uses a single exact documented path");
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, path => path.EndsWith("stremio.exe", StringComparison.Ordinal)) == null,
+    "The v5 probe does not guess legacy or lookalike names");
+Check(StremioInstall.SelectDefaultShell(null, _ => throw new Exception("Unexpected probe")) == null
+    && StremioInstall.SelectDefaultShell("", _ => throw new Exception("Unexpected probe")) == null
+    && StremioInstall.SelectDefaultShell("relative", _ => throw new Exception("Unexpected probe")) == null,
+    "Missing or relative known-folder roots never probe the working directory");
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, _ => false) == null, "Missing official v5 shell remains unavailable");
 Console.WriteLine($"PASS: {passed} Windows core checks. No desktop input was injected.");
 
 sealed class TestClock : TimeProvider

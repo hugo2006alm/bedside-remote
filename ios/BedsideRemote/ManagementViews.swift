@@ -229,7 +229,14 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Haptic feedback", isOn: $haptics)
                 }
-                Section("Help") { GuideLauncher(firstUse: false) }
+                Section("Help") {
+                    GuideLauncher(firstUse: false)
+                    NavigationLink {
+                        ConnectionHelpView()
+                    } label: {
+                        Label("Connection and access", systemImage: "lock.shield")
+                    }.accessibilityIdentifier("connection-help")
+                }
                 Section("Updates") {
                     Toggle("Check automatically", isOn: $automaticChecks)
                     LabeledContent("Installed", value: ReleaseUpdates.installedVersion)
@@ -252,4 +259,31 @@ struct SettingsView: View {
         }
     }
 
+}
+
+/// Optional, local help. It does not own a connection or send remote commands.
+private struct ConnectionHelpView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                topic("Pair safely", "Compare all 64 characters of the fingerprint on the phone and in the Windows agent. If they match, enter the six-digit code and approve the phone on Windows. If they differ, do not pair.")
+                topic("Offline or reconnecting", "Wake the computer, check Bedside Remote on Windows, and make sure both devices are on the same local network. Open More → Devices and choose your saved computer or tap Reconnect. Temporary loss does not require pairing again.")
+                topic("Authorization revoked", "If Windows revokes access, pair again with a new code and Windows approval. Forget only removes the connection from this phone. Revoke access on Windows to end the phone’s authorization.")
+                topic("Playback controls unavailable", "Use the touchpad or open More → Touch Bar. Windows media keys can affect another player.")
+            }
+            .frame(maxWidth: 540, alignment: .leading).padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Desk.paper)
+        .accessibilityIdentifier("connection-help-page")
+        .navigationTitle("Connection and access")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func topic(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(detail).font(.body)
+        }
+    }
 }

@@ -72,6 +72,30 @@ class PresentationMotionTest {
     }
 
     @Test
+    fun asynchronousWindowFocusHandoffDoesNotKeepBrowserSurfaceRequested() {
+        val home = BrowserSurfacePresentation(false, false, false, false, false, false, true, false)
+        val selector = home.copy(apps = true, remoteFocused = false)
+        val closingSelector = selector.copy(apps = false, playback = true)
+        assertFalse(home.requestsBrowser)
+        assertFalse(selector.requestsBrowser)
+        // Closing the modal and selecting a playback surface is not focus.
+        assertFalse(closingSelector.requestsBrowser)
+        val focusedPlayback = closingSelector.copy(remoteFocused = true)
+        assertTrue(focusedPlayback.requestsBrowser)
+        val openingNavigation =
+            focusedPlayback.copy(secondary = true, scopedBrowser = true, remoteFocused = false)
+        assertFalse(openingNavigation.requestsBrowser)
+        val focusedNavigation = openingNavigation.copy(scopedDialogFocused = true)
+        assertTrue(focusedNavigation.requestsBrowser)
+        assertFalse(focusedNavigation.copy(scopedBrowser = false).requestsBrowser)
+        assertFalse(focusedNavigation.copy(scopedDialogFocused = false).requestsBrowser)
+        assertFalse(
+            focusedNavigation.copy(secondary = false, scopedDialogFocused = false).requestsBrowser
+        )
+        assertTrue(focusedPlayback.requestsBrowser)
+    }
+
+    @Test
     fun seekRequiresAdvertisedCapabilityAndPositiveFiniteDuration() {
         assertTrue(browserSeekAvailable(listOf("seek"), 120.0))
         assertFalse(browserSeekAvailable(listOf("playPause"), 120.0))

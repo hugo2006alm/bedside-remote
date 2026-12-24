@@ -1,8 +1,11 @@
 package com.bedside.remote
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
@@ -19,6 +22,60 @@ import org.junit.Test
 
 class RemoteAccessibilityTest {
     @get:Rule val compose = createComposeRule()
+
+    /** Read actual window focus from the activity composition, not the idle clock. */
+    @Composable
+    private fun ObserveActivityFocus(history: CopyOnWriteArrayList<Boolean>) {
+        val focused = LocalWindowInfo.current.isWindowFocused
+        SideEffect { if (history.lastOrNull() != focused) history += focused }
+    }
+
+    private fun awaitActivityFocus(
+        history: CopyOnWriteArrayList<Boolean>,
+        focused: Boolean,
+        stage: String,
+    ) {
+        try {
+            compose.waitUntil(5_000) { history.lastOrNull() == focused }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError(
+                "$stage: expected activity focus $focused, observed $history",
+                failure,
+            )
+        }
+    }
+
+    private fun awaitBrowserRequest(
+        history: CopyOnWriteArrayList<Boolean>,
+        visible: Boolean,
+        stage: String,
+    ) {
+        try {
+            compose.waitUntil(5_000) { history.lastOrNull() == visible }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError(
+                "$stage: expected scoped browser request $visible, observed $history",
+                failure,
+            )
+        }
+    }
+
+    private fun awaitEnabledDpad(description: String): SemanticsNodeInteraction {
+        // A dialog D-pad can exist in semantics before WindowManager gives its
+        // window focus. Never invoke a disabled semantics action or repeat a tap.
+        compose.waitUntil(5_000) {
+            compose
+                .onAllNodes(hasContentDescription(description) and isEnabled())
+                .fetchSemanticsNodes()
+                .size == 1
+        }
+        return compose
+            .onNodeWithContentDescription(description)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assertHasClickAction()
+    }
 
     @Test
     fun scrollPreferenceUsesSettingsAndSurvivesAStoreReload() {
@@ -499,6 +556,110 @@ class RemoteAccessibilityTest {
     }
 
     @Test
+    fun episodePriorityMovesOnlyAvailableControlsAndRetainsCapturedBinding() {
+        val first = BrowserBinding("first", "session:1", "route:first")
+        val playback =
+            Playback(
+                platform = "netflix",
+                tabId = 1,
+                title = "Episode",
+                paused = true,
+                position = 10.0,
+                duration = 60.0,
+                ended = false,
+                capabilities = listOf("playPause", "seek", "skipIntro", "audio", "subtitles"),
+            )
+        val priority = mutableStateOf(false)
+        val state =
+            mutableStateOf(
+                AppState(
+                    status = ConnectionStatus.CONNECTED,
+                    remote = RemoteState(extensionConnected = true, playback = playback),
+                    browserControl = BrowserControlState(true, first, playback),
+                )
+            )
+        val calls = mutableListOf<Triple<BrowserBinding?, String, Double?>>()
+        compose.setContent {
+            BedsideTheme {
+                PlaybackPanel(
+                    state.value,
+                    RemoteActions(
+                        browser = { binding, command, position ->
+                            calls += Triple(binding, command, position)
+                        }
+                    ),
+                    prioritizeEpisodeActions = priority.value,
+                )
+            }
+        }
+        val play = compose.onNodeWithContentDescription("Play browser")
+        val skip = compose.onNodeWithText("Skip intro")
+        assertEquals(
+            true,
+            play.fetchSemanticsNode().positionInRoot.y < skip.fetchSemanticsNode().positionInRoot.y,
+        )
+        compose.runOnIdle { priority.value = true }
+        assertEquals(
+            true,
+            skip.fetchSemanticsNode().positionInRoot.y < play.fetchSemanticsNode().positionInRoot.y,
+        )
+        compose.onNodeWithText("Skip recap").assertDoesNotExist()
+        compose.onNodeWithText("Next episode").assertDoesNotExist()
+        compose.onNodeWithText("Audio & subtitles").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(Triple(first, "audio", null)), calls)
+            priority.value = false
+        }
+        compose.onNodeWithText("Audio & subtitles").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, calls.size)
+            state.value = state.value.copy(browserControl = BrowserControlState(guarded = true))
+        }
+        compose.onNodeWithText("Audio & subtitles").assertDoesNotExist()
+        compose.onNodeWithText("Browser controls unavailable.", substring = true).assertExists()
+    }
+
+    @Test
+    fun episodePriorityPreferenceDefaultsOffAndSurvivesAStoreReload() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("bedside-presentation-v1", 0)
+        val old = prefs.all["prioritizeEpisodeActions"] as? Boolean
+        val instance = androidx.compose.runtime.mutableIntStateOf(0)
+        prefs.edit().remove("prioritizeEpisodeActions").commit()
+        try {
+            compose.setContent {
+                androidx.compose.runtime.key(instance.intValue) {
+                    BedsideTheme { RemoteContent(AppState(), RemoteActions()) }
+                }
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            compose
+                .onNodeWithContentDescription("Show episode actions first")
+                .performScrollTo()
+                .assertIsOff()
+                .performClick()
+                .assertIsOn()
+            compose.runOnIdle {
+                check(prefs.edit().commit())
+                assertEquals(true, prefs.getBoolean("prioritizeEpisodeActions", false))
+                instance.intValue++
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            compose
+                .onNodeWithContentDescription("Show episode actions first")
+                .performScrollTo()
+                .assertIsOn()
+        } finally {
+            val edit = prefs.edit()
+            if (old == null) edit.remove("prioritizeEpisodeActions")
+            else edit.putBoolean("prioritizeEpisodeActions", old)
+            edit.commit()
+        }
+    }
+
+    @Test
     fun dpadExposesNamedTouchTargetsAndSendsCorrectKey() {
         var key = ""
         compose.setContent { BedsideTheme { DPad(true) { key = it } } }
@@ -514,8 +675,10 @@ class RemoteAccessibilityTest {
 
     @Test
     fun browserDpadSelectsElementsAndWindowsModeRetainsUniversalKeys() {
-        var navigation = ""
-        var key = ""
+        val navigation = mutableListOf<Pair<BrowserBinding?, String>>()
+        val keys = mutableListOf<String>()
+        val activityFocus = CopyOnWriteArrayList<Boolean>()
+        val browserVisibility = CopyOnWriteArrayList<Boolean>()
         val ticket = BrowserBinding("fixture", "browser:1", "opaque-route")
         val playback =
             Playback(
@@ -528,42 +691,59 @@ class RemoteAccessibilityTest {
                 ended = false,
                 capabilities = listOf("playPause"),
             )
+        val state =
+            AppState(
+                status = ConnectionStatus.CONNECTED,
+                remote =
+                    RemoteState(
+                        extensionConnected = true,
+                        activeSessionId = "browser:1",
+                        sessions = listOf(BrowserSession("browser:1", 1, "netflix", "Episode")),
+                        playback = playback,
+                    ),
+                browserControl = BrowserControlState(true, ticket, playback),
+            )
+        val actions =
+            RemoteActions(
+                browserVisible = { browserVisibility += it },
+                key = { keys += it },
+                navigate = { captured, value -> navigation += captured to value },
+            )
         compose.setContent {
-            BedsideTheme {
-                RemoteContent(
-                    AppState(
-                        status = ConnectionStatus.CONNECTED,
-                        remote =
-                            RemoteState(
-                                extensionConnected = true,
-                                activeSessionId = "browser:1",
-                                sessions =
-                                    listOf(BrowserSession("browser:1", 1, "netflix", "Episode")),
-                                playback = playback,
-                            ),
-                        browserControl = BrowserControlState(true, ticket, playback),
-                    ),
-                    RemoteActions(
-                        key = { key = it },
-                        navigate = { captured, value ->
-                            assertEquals(ticket, captured)
-                            navigation = value
-                        },
-                    ),
-                )
-            }
+            ObserveActivityFocus(activityFocus)
+            BedsideTheme { RemoteContent(state, actions) }
         }
-        compose.onNodeWithContentDescription("Open media apps").performClick()
-        compose.onNodeWithText("Browser playback").performClick()
-        compose.onNodeWithText("Navigate").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Move right").performScrollTo().performClick()
-        assertEquals("right", navigation)
-        assertEquals("", key)
-        compose.onNodeWithText("Windows").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Move down").performScrollTo().performClick()
-        assertEquals("down", key)
-        compose.onNodeWithContentDescription("OK / Enter").performClick()
-        assertEquals("enter", key)
+        awaitActivityFocus(activityFocus, true, "Initial remote")
+        compose.onNodeWithContentDescription("Open media apps").assertIsEnabled().performClick()
+        compose.onNodeWithText("Open on your PC").assertIsDisplayed()
+        awaitActivityFocus(activityFocus, false, "App-selector dialog")
+        compose.onNodeWithText("Browser playback").assertIsEnabled().performClick()
+        awaitActivityFocus(activityFocus, true, "Return from app selector")
+        compose.onNodeWithText("Open on your PC").assertDoesNotExist()
+        awaitBrowserRequest(browserVisibility, true, "Explicit playback")
+        compose.onNodeWithText("Navigate").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Browser & Windows navigation").assertIsDisplayed()
+        awaitActivityFocus(activityFocus, false, "Navigation dialog")
+        val right = awaitEnabledDpad("Move right")
+        awaitBrowserRequest(browserVisibility, true, "Focused browser-navigation dialog")
+        compose.runOnIdle {
+            assertEquals(emptyList<Pair<BrowserBinding?, String>>(), navigation)
+            assertEquals(emptyList<String>(), keys)
+        }
+        right.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(ticket to "right"), navigation)
+            assertEquals(emptyList<String>(), keys)
+        }
+        compose.onNodeWithText("Windows").performScrollTo().assertIsEnabled().performClick()
+        awaitBrowserRequest(browserVisibility, false, "Windows navigation")
+        awaitEnabledDpad("Move down").performClick()
+        compose.runOnIdle { assertEquals(listOf("down"), keys) }
+        awaitEnabledDpad("OK / Enter").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("down", "enter"), keys)
+            assertEquals(listOf(ticket to "right"), navigation)
+        }
         compose.onNodeWithContentDescription("Seek backward").assertDoesNotExist()
         compose.onNodeWithContentDescription("Seek forward").assertDoesNotExist()
     }
@@ -602,21 +782,21 @@ class RemoteAccessibilityTest {
             )
         val commands = mutableListOf<Triple<BrowserBinding?, String, Double?>>()
         val browserVisibility = CopyOnWriteArrayList<Boolean>()
+        val activityFocus = CopyOnWriteArrayList<Boolean>()
         val media = mutableListOf<String>()
+        val actions =
+            RemoteActions(
+                browserVisible = { browserVisibility += it },
+                browser = { route, command, position ->
+                    commands += Triple(route, command, position)
+                },
+                media = { media += it },
+            )
         compose.setContent {
-            BedsideTheme {
-                RemoteContent(
-                    state.value,
-                    RemoteActions(
-                        browserVisible = { browserVisibility += it },
-                        browser = { route, command, position ->
-                            commands += Triple(route, command, position)
-                        },
-                        media = { media += it },
-                    ),
-                )
-            }
+            ObserveActivityFocus(activityFocus)
+            BedsideTheme { RemoteContent(state.value, actions) }
         }
+        awaitActivityFocus(activityFocus, true, "Initial remote")
         compose
             .onNodeWithContentDescription("Computer trackpad", substring = true)
             .assertIsDisplayed()
@@ -624,10 +804,21 @@ class RemoteAccessibilityTest {
         compose.runOnIdle {
             assertEquals(emptyList<Triple<BrowserBinding?, String, Double?>>(), commands)
         }
-        compose.onNodeWithContentDescription("Open media apps").performClick()
-        compose.onNodeWithText("Browser playback").performClick()
-        compose.waitUntil(5_000) { browserVisibility.lastOrNull() == true }
-        compose.onNodeWithContentDescription("Browser forward 10 seconds").performClick()
+        compose.onNodeWithContentDescription("Open media apps").assertIsEnabled().performClick()
+        compose.onNodeWithText("Open on your PC").assertIsDisplayed()
+        awaitActivityFocus(activityFocus, false, "App-selector dialog")
+        compose.onNodeWithText("Browser playback").assertIsEnabled().performClick()
+        awaitActivityFocus(activityFocus, true, "Return from app selector")
+        compose.onNodeWithText("Open on your PC").assertDoesNotExist()
+        awaitBrowserRequest(browserVisibility, true, "Explicit playback")
+        compose.runOnIdle {
+            assertEquals(emptyList<Triple<BrowserBinding?, String, Double?>>(), commands)
+            assertEquals(emptyList<String>(), media)
+        }
+        compose
+            .onNodeWithContentDescription("Browser forward 10 seconds")
+            .assertIsEnabled()
+            .performClick()
         compose.runOnIdle {
             assertEquals(Triple(ticket, "seek", 20.0), commands.single())
             assertEquals(true, browserVisibility.last())
@@ -641,12 +832,16 @@ class RemoteAccessibilityTest {
         compose.onNodeWithContentDescription("Play browser").assertExists()
         // Opening an unrelated app selector revokes the explicit browser surface;
         // closing it re-requests that surface without transmitting a command.
-        compose.onNodeWithContentDescription("Open media apps").performClick()
+        compose.onNodeWithContentDescription("Open media apps").assertIsEnabled().performClick()
+        compose.onNodeWithText("Open on your PC").assertIsDisplayed()
+        awaitActivityFocus(activityFocus, false, "Reopened app selector")
+        awaitBrowserRequest(browserVisibility, false, "App selector owns focus")
         compose.runOnIdle { assertEquals(false, browserVisibility.last()) }
-        compose.onNodeWithText("Close").performClick()
-        // The Activity window receives focus asynchronously after the dialog is
-        // dismissed. Compose idle alone does not await this WindowManager event.
-        compose.waitUntil(5_000) { browserVisibility.lastOrNull() == true }
+        compose.onNodeWithText("Close").assertIsEnabled().performClick()
+        // Compose idle does not guarantee an actual WindowManager focus handoff.
+        awaitActivityFocus(activityFocus, true, "Return from reopened app selector")
+        compose.onNodeWithText("Open on your PC").assertDoesNotExist()
+        awaitBrowserRequest(browserVisibility, true, "Restored explicit playback")
         compose.runOnIdle {
             assertEquals(true, browserVisibility.last())
             assertEquals(1, commands.size)

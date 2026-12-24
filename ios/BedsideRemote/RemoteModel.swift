@@ -177,6 +177,11 @@ final class RemoteModel {
 
     #if DEBUG && targetEnvironment(simulator)
     private var preview = false
+    private(set) var previewCommandCount = 0
+
+    var capturesPreviewCommandCount: Bool {
+        preview && CommandLine.arguments.contains("--count-commands")
+    }
 
     private func configurePreview(_ mode: String) {
         preview = true
@@ -194,6 +199,16 @@ final class RemoteModel {
         if mode == "offline-timeout" {
             connected = false
             message = "Could not reach this computer. Make sure Bedside Remote is running on the PC and both devices are on the same local network."
+            return
+        }
+        if mode == "catalog-browser" || mode == "catalog-installed" {
+            catalog = Catalog(version: 1, controls: [], apps: [
+                .init(appId: "youtube", name: "YouTube", kind: .browser),
+                .init(appId: "netflix", name: "Netflix", kind: mode == "catalog-browser" ? .browser : .app),
+                .init(appId: "spotify", name: "Spotify", kind: .app),
+                .init(appId: "stremio", name: "Stremio", kind: .app),
+                .init(appId: "vlc", name: "VLC", kind: .app)
+            ])
             return
         }
         if mode == "key-studio" { catalog = Catalog(version: 1, controls: ["keyStudio"], apps: []); return }
@@ -406,6 +421,13 @@ final class RemoteModel {
         return error.localizedDescription
     }
 
+    @discardableResult
+    func launchApp(_ selection: AppLaunchSelection) -> Bool {
+        guard selection.admits(selectedDeviceID: selectedID, connected: connected, catalog: catalog) else { return false }
+        send("app.launch", ["appId": selection.app.appId])
+        return true
+    }
+
     private func readCatalog(_ computer: Computer) async throws -> (Catalog?, BrowserMode) {
         let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 5)
         defer { session.invalidateAndCancel() }
@@ -570,12 +592,18 @@ final class RemoteModel {
     }
 
     func send(_ action: String, _ payload: [String: Any] = [:], browser: BrowserBinding? = nil, accepted: (() -> Void)? = nil) {
+        #if DEBUG && targetEnvironment(simulator)
+        // Observe every attempt, even before admission or without a visible notice.
+        if capturesPreviewCommandCount { previewCommandCount += 1 }
+        #endif
         guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String) else { return }
         #if DEBUG && targetEnvironment(simulator)
         if preview && CommandLine.arguments.contains("--capture-input") {
             guard connected else { return }
             if ["input.key", "input.keystroke"].contains(action), let key = payload["key"] as? String {
                 message = "Input received: " + ((payload["modifiers"] as? [String] ?? []) + [key]).joined(separator: "+")
+            } else if action == "app.launch", let appID = payload["appId"] as? String {
+                message = "Action received: app.launch/\(appID)"
             } else if let command = (payload["command"] ?? payload["key"]) as? String {
                 message = "Action received: \(action)/\(command)"
             }

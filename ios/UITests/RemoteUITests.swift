@@ -267,6 +267,48 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["remote-apps"].waitForExistence(timeout: 5))
     }
 
+    func testCatalogDistinguishesBrowserFallbackAndInstalledAppsAndLaunchesOnlyOnTap() {
+        let app = XCUIApplication()
+        for mode in ["catalog-browser", "catalog-installed"] {
+            app.launchArguments = ["--preview-state", mode, "--capture-input"]
+            if mode == "catalog-installed" {
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
+            }
+            app.launch()
+            let apps = app.buttons["remote-apps"]
+            XCTAssertTrue(apps.waitForExistence(timeout: 5))
+            apps.tap()
+            let sheet = app.navigationBars["Apps"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            let scroll = app.scrollViews["remote-app-catalog"]
+            XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+            for (id, name, kind) in [("youtube", "YouTube", "Browser destination"),
+                                     ("netflix", "Netflix", mode == "catalog-browser" ? "Browser destination" : "Installed app"),
+                                     ("spotify", "Spotify", "Installed app"), ("stremio", "Stremio", "Installed app"),
+                                     ("vlc", "VLC", "Installed app")] {
+                let row = app.buttons["remote-media-app-\(id)"]
+                for _ in 0..<4 where !row.isHittable { scroll.swipeUp() }
+                XCTAssertTrue(row.waitForExistence(timeout: 5))
+                XCTAssertEqual(row.label, name)
+                XCTAssertEqual(row.value as? String, kind)
+                XCTAssertTrue(row.isEnabled)
+            }
+            sheet.buttons["Done"].tap()
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+            XCTAssertTrue(apps.isHittable)
+            XCTAssertFalse(app.staticTexts["remote-notice"].exists)
+            apps.tap()
+            let netflix = app.buttons["remote-media-app-netflix"]
+            XCTAssertTrue(netflix.waitForExistence(timeout: 5))
+            netflix.tap()
+            let notice = app.staticTexts["remote-notice"]
+            XCTAssertTrue(notice.waitForExistence(timeout: 5))
+            XCTAssertEqual(notice.label, "Action received: app.launch/netflix")
+            app.terminate()
+        }
+    }
+
     func testMotionAndOpaqueDockPreferencesPersistAcrossRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["--preview-state", "idle"]
