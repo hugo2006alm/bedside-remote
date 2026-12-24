@@ -68,11 +68,7 @@ class PracticeGuideTest {
         val probe = ActionProbe()
         try {
             compose.setContent {
-                key(instance.intValue) {
-                    BedsideTheme {
-                        RemoteContent(AppState(), probe.actions)
-                    }
-                }
+                key(instance.intValue) { BedsideTheme { RemoteContent(AppState(), probe.actions) } }
             }
             compose.onNodeWithContentDescription("Try the remote").performClick()
             compose.onNodeWithContentDescription("Practice touchpad").performTouchInput {
@@ -138,7 +134,10 @@ class PracticeGuideTest {
                 "Playback controls unavailable",
             )
             .forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
-        compose.onNodeWithText("tap Connect", substring = true).performScrollTo().assertIsDisplayed()
+        compose
+            .onNodeWithText("tap Connect", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
         compose
             .onNodeWithText("More → Windows controls", substring = true)
             .performScrollTo()
