@@ -141,9 +141,16 @@ struct BrowserTarget: Decodable {
 enum BrowserTargetError: Error { case invalid }
 
 struct Catalog: Decodable {
-    struct App: Decodable, Identifiable {
+    struct App: Decodable, Identifiable, Equatable {
+        enum Kind: String, Decodable, Equatable {
+            case browser, app
+
+            var displayLabel: String { self == .browser ? "Browser" : "App" }
+            var accessibilityLabel: String { self == .browser ? "Browser destination" : "Installed app" }
+        }
         let appId: String
         let name: String
+        let kind: Kind
         var id: String { appId }
     }
     let version: Int
@@ -167,6 +174,16 @@ struct Catalog: Decodable {
               value.apps.allSatisfy({ ["youtube", "netflix", "spotify", "stremio", "vlc"].contains($0.appId) &&
                   (1...64).contains($0.name.utf16.count) }) else { throw BrowserTargetError.invalid }
         return value
+    }
+}
+
+// The row is a locally rendered choice, not a playback capability or a new wire target.
+struct AppLaunchSelection {
+    let deviceID: String?
+    let app: Catalog.App
+
+    func admits(selectedDeviceID: String?, connected: Bool, catalog: Catalog?) -> Bool {
+        connected && deviceID != nil && selectedDeviceID == deviceID && catalog?.apps.contains(app) == true
     }
 }
 

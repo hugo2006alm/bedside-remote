@@ -196,6 +196,16 @@ final class RemoteModel {
             message = "Could not reach this computer. Make sure Bedside Remote is running on the PC and both devices are on the same local network."
             return
         }
+        if mode == "catalog-browser" || mode == "catalog-installed" {
+            catalog = Catalog(version: 1, controls: [], apps: [
+                .init(appId: "youtube", name: "YouTube", kind: .browser),
+                .init(appId: "netflix", name: "Netflix", kind: mode == "catalog-browser" ? .browser : .app),
+                .init(appId: "spotify", name: "Spotify", kind: .app),
+                .init(appId: "stremio", name: "Stremio", kind: .app),
+                .init(appId: "vlc", name: "VLC", kind: .app)
+            ])
+            return
+        }
         if mode == "key-studio" { catalog = Catalog(version: 1, controls: ["keyStudio"], apps: []); return }
         if mode == "touch-bar-idle" {
             catalog = Catalog(version: 1, controls: ["desktopNavigation", "keyStudio"], apps: [])
@@ -406,6 +416,13 @@ final class RemoteModel {
         return error.localizedDescription
     }
 
+    @discardableResult
+    func launchApp(_ selection: AppLaunchSelection) -> Bool {
+        guard selection.admits(selectedDeviceID: selectedID, connected: connected, catalog: catalog) else { return false }
+        send("app.launch", ["appId": selection.app.appId])
+        return true
+    }
+
     private func readCatalog(_ computer: Computer) async throws -> (Catalog?, BrowserMode) {
         let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 5)
         defer { session.invalidateAndCancel() }
@@ -576,6 +593,8 @@ final class RemoteModel {
             guard connected else { return }
             if ["input.key", "input.keystroke"].contains(action), let key = payload["key"] as? String {
                 message = "Input received: " + ((payload["modifiers"] as? [String] ?? []) + [key]).joined(separator: "+")
+            } else if action == "app.launch", let appID = payload["appId"] as? String {
+                message = "Action received: app.launch/\(appID)"
             } else if let command = (payload["command"] ?? payload["key"]) as? String {
                 message = "Action received: \(action)/\(command)"
             }

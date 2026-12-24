@@ -406,17 +406,40 @@ private struct RemoteView: View {
                 }
                 Text("Open on Windows").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(model.catalog?.apps ?? []) { app in
-                    Button(app.name, systemImage: "arrow.up.right.square") {
-                        guard device != nil, device == model.selectedID, visible, phase == .active, model.connected else { return }
-                        model.send("app.launch", ["appId": app.appId])
+                    let selection = AppLaunchSelection(deviceID: device, app: app)
+                    Button {
+                        guard visible, phase == .active, model.launchApp(selection) else { return }
                         sheet = nil
-                    }.frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    } label: {
+                        Group {
+                            if textSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label(app.name, systemImage: "arrow.up.right.square")
+                                    Text(app.kind.displayLabel).font(.caption).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                HStack {
+                                    Label(app.name, systemImage: "arrow.up.right.square")
+                                    Spacer(minLength: 8)
+                                    Text(app.kind.displayLabel).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(!visible || phase != .active || !selection.admits(selectedDeviceID: model.selectedID,
+                                                                                connected: model.connected, catalog: model.catalog))
+                    .accessibilityLabel(Text(app.name))
+                    .accessibilityValue(Text(app.kind.accessibilityLabel))
+                    .accessibilityIdentifier("remote-media-app-\(app.appId)")
                 }
                 if model.catalog?.apps.isEmpty != false {
                     Text("No apps reported by this computer.").font(.footnote).foregroundStyle(.secondary)
                 }
             }.padding(20)
-        }.navigationTitle("Apps").navigationBarTitleDisplayMode(.inline)
+        }.accessibilityIdentifier("remote-app-catalog")
+            .navigationTitle("Apps").navigationBarTitleDisplayMode(.inline)
     }
 
     private var moreOptions: some View {
