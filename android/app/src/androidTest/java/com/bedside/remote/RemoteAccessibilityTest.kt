@@ -526,9 +526,11 @@ class RemoteAccessibilityTest {
             BedsideTheme {
                 PlaybackPanel(
                     state.value,
-                    RemoteActions(browser = { binding, command, position ->
-                        calls += Triple(binding, command, position)
-                    }),
+                    RemoteActions(
+                        browser = { binding, command, position ->
+                            calls += Triple(binding, command, position)
+                        }
+                    ),
                     prioritizeEpisodeActions = priority.value,
                 )
             }
