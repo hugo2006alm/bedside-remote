@@ -60,6 +60,15 @@ data class Acknowledgement(
 
 @Serializable data class MediaApp(val appId: String, val name: String, val kind: String)
 
+// A rendered catalogue row is a locally scoped choice, not a playback capability.
+data class AppLaunchSelection(val deviceId: String?, val app: MediaApp) {
+    fun admits(selectedDeviceId: String?, connected: Boolean, catalog: AgentCatalog?): Boolean =
+        connected &&
+            deviceId != null &&
+            deviceId == selectedDeviceId &&
+            catalog?.apps?.contains(app) == true
+}
+
 @Serializable
 data class AgentCatalog(
     val version: Int = 1,
