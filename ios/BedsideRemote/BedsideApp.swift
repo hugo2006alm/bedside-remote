@@ -7,6 +7,16 @@ struct BedsideApp: App {
     @AppStorage("theme") private var theme = "dark"
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        #if DEBUG && targetEnvironment(simulator)
+        // Reset only the practice invitation for deterministic, offline UI tests.
+        if CommandLine.arguments.contains("--preview-state"),
+           CommandLine.arguments.contains("--reset-practice-guide") {
+            UserDefaults.standard.removeObject(forKey: "practiceGuideSeenV1")
+        }
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
@@ -291,6 +301,9 @@ private struct RemoteView: View {
                             .accessibilityIdentifier("remote-touchpad")
                         dockButton("Apps", "square.grid.2x2", selected: playback) { sheet = .apps }
                             .accessibilityIdentifier("remote-apps")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .accessibilityValue(model.capturesPreviewCommandCount ? "Captured commands: \(model.previewCommandCount)" : "")
+                            #endif
                     }
                     HStack(spacing: 2) {
                         dockButton("Keyboard", "keyboard", selected: false) { toggleKeyboard() }
