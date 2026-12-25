@@ -18,7 +18,7 @@ public static class NativeProtocol
             root.GetProperty("ok").GetBoolean();
             if (root.TryGetProperty("error", out _)) Protocol.Text(root, "error", 1024);
         }
-        else if (type is "browser.state" or "browser.routedState")
+        else if (type is "browser.state" or "browser.routedState" or "browser.stepState")
         {
             Protocol.Fields(root, "version", "type", "activeTabId", "tabs");
             if (root.TryGetProperty("activeTabId", out _)) Protocol.Integer(root, "activeTabId", 0, int.MaxValue);
@@ -28,9 +28,9 @@ public static class NativeProtocol
             foreach (var tab in tabs.EnumerateArray())
             {
                 string[] fields = ["platform", "tabId", "videoId", "title", "channel", "thumbnail", "paused", "position", "duration", "ended", "capabilities", "error"];
-                if (type == "browser.routedState")
+                if (type is "browser.routedState" or "browser.stepState")
                 {
-                    Protocol.Fields(tab, [.. fields, "routeId"]);
+                    Protocol.Fields(tab, type == "browser.stepState" ? [.. fields, "routeId", "stepReady", "stepRouteId"] : [.. fields, "routeId"]);
                     if (tab.GetProperty("routeId").ValueKind != JsonValueKind.Null) Protocol.RouteId(tab, "routeId");
                 }
                 else Protocol.Fields(tab, fields);
@@ -46,6 +46,19 @@ public static class NativeProtocol
                 var caps = tab.GetProperty("capabilities");
                 if (caps.ValueKind != JsonValueKind.Array || caps.GetArrayLength() > 8) throw new FormatException("Invalid capabilities.");
                 foreach (var capability in caps.EnumerateArray()) Protocol.OneOf(capability.GetString()!, Protocol.BrowserCommands);
+                if (type == "browser.stepState")
+                {
+                    var ready = tab.GetProperty("stepReady").GetBoolean();
+                    var stepRoute = tab.GetProperty("stepRouteId");
+                    if (ready)
+                    {
+                        if (tab.GetProperty("platform").GetString() != "netflix" || tab.GetProperty("routeId").ValueKind != JsonValueKind.String ||
+                            tab.GetProperty("duration").GetDouble() <= 0 || !caps.EnumerateArray().Any(cap => cap.GetString() == "seek") ||
+                            Protocol.RouteId(tab, "stepRouteId") == tab.GetProperty("routeId").GetString())
+                            throw new FormatException("Invalid relative seek capability.");
+                    }
+                    else if (stepRoute.ValueKind != JsonValueKind.Null) throw new FormatException("Unready relative seek cannot carry a generation.");
+                }
             }
         }
         else throw new FormatException("Unknown native message.");

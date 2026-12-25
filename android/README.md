@@ -25,6 +25,8 @@ With several pairings, Remote checks saved addresses in parallel on return to th
 
 If the PC’s IP changes, use **Devices → Edit address**. Android checks the saved certificate before saving the new numeric address/port, preserving pairing. Text and pasted video drafts remain until Windows acknowledges success; rejection/disconnect preserves them for review, without automatic replay.
 
+Netflix ±10-second buttons use the live player position when the Windows agent and selected browser route both support relative seek. On a new agent with an unsupported route, the step buttons are hidden while an advertised absolute timeline remains available. Older agents and YouTube retain steps based on the displayed time. No failed step is retried or converted to an absolute seek.
+
 App connections close while backgrounded and reconnect on return. Commands are never replayed after reconnect. Revoke phones in Windows; Forget removes credentials from this phone only.
 
 ## Typing on the contact plate

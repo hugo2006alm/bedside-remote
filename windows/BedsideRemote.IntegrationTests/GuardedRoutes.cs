@@ -91,12 +91,144 @@ public static class GuardedRoutes
         Check(Target().ValueKind == JsonValueKind.Null, "Disconnect invalidates route.");
         await Reject(Seek("guarded-fixture:2", finalBLease));
         checks += await RecheckBeforeWriteAsync(storage, token);
+        checks += await RelativeRoutesAsync(storage, token);
         return checks;
     }
 
-    private sealed class GateStream : MemoryStream
+    private static async Task<int> RelativeRoutesAsync(Storage storage, CancellationToken token)
     {
-        private bool held;
+        var checks = 0;
+        void Check(bool success, string message) { if (!success) throw new Exception(message); checks++; }
+        var engine = new Engine(storage, _ => throw new Exception("Relative step injected desktop input."));
+        using var wire = new GateStream(false);
+        using var native = new NativeConnection("step-fixture", wire);
+        engine.AddNative(native);
+        var a = Guid.NewGuid().ToString("D"); var b = Guid.NewGuid().ToString("D");
+        string NewGeneration() => Guid.NewGuid().ToString("D");
+        var generationA = NewGeneration(); var generationB = NewGeneration();
+        object StepTab(int id, string route, string? generation) =>
+            new { platform = "netflix", tabId = id, routeId = route, stepReady = generation != null, stepRouteId = generation, title = "Fixture", paused = false, position = 100, duration = 240, ended = false, capabilities = new[] { "seek" } };
+        Task State(int active, bool ready, string firstRoute) =>
+            engine.UpdateNativeAsync(native, NativeProtocol.Parse(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                version = 1,
+                type = "browser.stepState",
+                activeTabId = active,
+                tabs = new[] { StepTab(1, firstRoute, ready ? generationA : null), StepTab(2, b, generationB) }
+            }, Protocol.Json)), token);
+        JsonElement Target(bool v2 = true) => JsonSerializer.SerializeToElement(engine.BrowserTargetSnapshot(v2), Protocol.Json).GetProperty("target");
+        string Lease(bool v2 = true) => Target(v2).GetProperty("routeId").GetString()!;
+        Command Step(string session, string lease, string command = "seekBack10") => new(Guid.NewGuid(), 1, "browser.commandFor", JsonSerializer.SerializeToElement(new { sessionId = session, routeId = lease, command }));
+        Command Absolute(string lease) => new(Guid.NewGuid(), 1, "browser.commandFor",
+            JsonSerializer.SerializeToElement(new { sessionId = "step-fixture:1", routeId = lease, command = "seek", position = 125 }));
+        async Task Reject(Command command)
+        {
+            var length = wire.Length;
+            try { await engine.ExecuteAsync(command, token); throw new Exception("Unadmitted step executed."); }
+            catch (InvalidOperationException) { Check(wire.Length == length, "Unadmitted step emitted no native frame."); }
+        }
+        try { await State(1, true, a); throw new Exception("Unnegotiated state accepted."); }
+        catch (FormatException) { Check(wire.Length == 0, "Unnegotiated frame has no effect."); }
+        var legacyTab = new { platform = "netflix", tabId = 1, routeId = a, title = "Fixture", paused = false, position = 100, duration = 240, ended = false, capabilities = new[] { "seek" } };
+        await engine.UpdateNativeAsync(native, NativeProtocol.Parse(JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "browser.routedState", activeTabId = 1, tabs = new[] { legacyTab } }, Protocol.Json)), token);
+        Check(!Target().GetProperty("relativeSeek").GetBoolean(), "Legacy companion does not offer exact relative intent.");
+        var legacyLease = Lease(false);
+        var preStepLease = Lease();
+        Check(legacyLease != preStepLease, "V2 has a distinct ticket even when no steps are available.");
+        await Reject(Step("step-fixture:1", legacyLease));
+        await Reject(Step("step-fixture:1", preStepLease));
+        await native.OfferFeaturesAsync(token);
+        wire.SetLength(0); wire.Position = 0;
+        await State(1, true, a);
+        var first = Lease();
+        Check(first != preStepLease && first != legacyLease && Target().GetProperty("relativeSeek").GetBoolean(), "Only negotiated current route advertises step.");
+        Check(Lease(false) == legacyLease, "Readiness acquisition preserves ordinary v1 lease.");
+        await Reject(Step("step-fixture:1", legacyLease));
+        Check(!Target(false).TryGetProperty("relativeSeek", out _) && !Target(false).GetProperty("playback").TryGetProperty("stepReady", out _) && !Target(false).GetProperty("playback").TryGetProperty("stepRouteId", out _) &&
+            !JsonSerializer.SerializeToElement(engine.Snapshot(), Protocol.Json).GetProperty("playback").TryGetProperty("stepReady", out _) && !JsonSerializer.SerializeToElement(engine.Snapshot(), Protocol.Json).GetProperty("playback").TryGetProperty("stepRouteId", out _), "v1 target and socket schemas stay exact.");
+        var task = engine.ExecuteAsync(Step("step-fixture:1", first), token);
+        wire.Position = 0;
+        using var frame = JsonDocument.Parse((await NativeFrames.ReadAsync(wire, token))!);
+        var request = frame.RootElement;
+        var id = request.GetProperty("id").GetString();
+        Check(request.GetProperty("command").GetString() == "seekBack10" && request.GetProperty("expectedRouteId").GetString() == generationA &&
+            !request.TryGetProperty("position", out _) && request.GetProperty("tabId").GetInt32() == 1, "Native receives exact guarded intent without cached position.");
+        Check(await NativeFrames.ReadAsync(wire, token) == null, "Exactly one step frame.");
+        native.Complete(JsonSerializer.SerializeToElement(new { version = 1, type = "browser.guardedResult", id, routeId = a, ok = true }));
+        Check(!task.IsCompleted, "Ordinary content route cannot acknowledge a step.");
+        native.Complete(JsonSerializer.SerializeToElement(new { version = 1, type = "browser.guardedResult", id, routeId = generationA, ok = true }));
+        await task;
+        await State(1, false, a);
+        Check(!Target().GetProperty("relativeSeek").GetBoolean(), "Content or capability loss retires readiness.");
+        Check(Lease(false) == legacyLease, "Readiness loss preserves v1 lease.");
+        await Reject(Step("step-fixture:1", first));
+        // Real absolute dispatch via the original v1 ticket while the new
+        // capability is unavailable. The content route and absolute value are unchanged.
+        wire.SetLength(0); wire.Position = 0;
+        var ordinary = engine.ExecuteAsync(Absolute(legacyLease), token);
+        wire.Position = 0;
+        using var absoluteFrame = JsonDocument.Parse((await NativeFrames.ReadAsync(wire, token))!);
+        var absoluteRequest = absoluteFrame.RootElement;
+        Check(absoluteRequest.GetProperty("expectedRouteId").GetString() == a && absoluteRequest.GetProperty("position").GetDouble() == 125 &&
+            absoluteRequest.GetProperty("command").GetString() == "seek", "Old v1 ordinary command remains usable after readiness loss.");
+        generationA = NewGeneration();
+        await State(1, true, a);
+        native.Complete(JsonSerializer.SerializeToElement(new { version = 1, type = "browser.guardedResult", id = absoluteRequest.GetProperty("id").GetString(), routeId = a, ok = true }));
+        await ordinary;
+        Check(Lease() != first && Lease(false) == legacyLease, "Readiness restoration retires only v2 ticket.");
+        var newA = Lease();
+        // A loss/reacquisition can arrive as a new ready generation without a
+        // separate false snapshot. Even a correlated late ACK remains stale.
+        wire.SetLength(0); wire.Position = 0;
+        var pendingStep = engine.ExecuteAsync(Step("step-fixture:1", newA, "seekForward10"), token);
+        wire.Position = 0;
+        using var pendingFrame = JsonDocument.Parse((await NativeFrames.ReadAsync(wire, token))!);
+        var dispatchedGeneration = generationA;
+        generationA = NewGeneration();
+        await State(1, true, a);
+        native.Complete(JsonSerializer.SerializeToElement(new { version = 1, type = "browser.guardedResult", id = pendingFrame.RootElement.GetProperty("id").GetString(), routeId = dispatchedGeneration, ok = true }));
+        try { await pendingStep; throw new Exception("Stale relative ACK accepted."); }
+        catch (InvalidOperationException) { Check(Lease() != newA && Lease(false) == legacyLease, "New generation retires old v2 ticket even without false state."); }
+        await Reject(Step("step-fixture:1", newA));
+        newA = Lease();
+        await State(2, true, a);
+        await Reject(Step("step-fixture:1", newA));
+        await State(1, true, a);
+        await Reject(Step("step-fixture:1", newA));
+        var selected = Lease();
+        await State(1, true, Guid.NewGuid().ToString("D"));
+        await Reject(Step("step-fixture:1", selected));
+        // Hold the real native send lock, then retire and reacquire readiness
+        // before the queued command reaches its final write admission.
+        var latestRoute = Guid.NewGuid().ToString("D");
+        await State(1, true, latestRoute);
+        var beforeLock = Lease();
+        wire.SetLength(0); wire.Position = 0; wire.Arm();
+        var heldOffer = native.OfferFeaturesAsync(token);
+        await wire.Blocked.Task.WaitAsync(token);
+        var queued = engine.ExecuteAsync(Step("step-fixture:1", beforeLock), token);
+        Check(!queued.IsCompleted, "Relative step waits on the native send lock.");
+        await State(1, false, latestRoute);
+        generationA = NewGeneration();
+        await State(1, true, latestRoute);
+        wire.Release.TrySetResult(); await heldOffer;
+        try { await queued; throw new Exception("Stale relative command was emitted after readiness changed."); }
+        catch (InvalidOperationException) { }
+        wire.Position = 0;
+        using var priorOffer = JsonDocument.Parse((await NativeFrames.ReadAsync(wire, token))!);
+        using var priorStep = JsonDocument.Parse((await NativeFrames.ReadAsync(wire, token))!);
+        Check(priorOffer.RootElement.GetProperty("type").GetString() == "native.features" &&
+            priorStep.RootElement.GetProperty("type").GetString() == "native.stepOffer" && await NativeFrames.ReadAsync(wire, token) == null,
+            "Capability loss and restoration before write emits no relative operation.");
+        engine.RemoveNative(native.Id);
+        Check(Target().ValueKind == JsonValueKind.Null, "Disconnect removes the new target as well.");
+        return checks;
+    }
+
+    private sealed class GateStream(bool blockInitially = true) : MemoryStream
+    {
+        private bool held = !blockInitially;
+        public void Arm() => held = false;
         public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
@@ -141,7 +273,10 @@ public static class GuardedRoutes
         catch (InvalidOperationException) { }
         wireA.Position = 0;
         using var frame = JsonDocument.Parse((await NativeFrames.ReadAsync(wireA, token))!);
-        if (frame.RootElement.GetProperty("type").GetString() != "native.features" || await NativeFrames.ReadAsync(wireA, token) != null)
+        using var stepOffer = JsonDocument.Parse((await NativeFrames.ReadAsync(wireA, token))!);
+        if (frame.RootElement.GetProperty("type").GetString() != "native.features" ||
+            stepOffer.RootElement.GetProperty("type").GetString() != "native.stepOffer" ||
+            stepOffer.RootElement.EnumerateObject().Count() != 2 || await NativeFrames.ReadAsync(wireA, token) != null)
             throw new Exception("Wrong-peer route emitted a command after selection change.");
         // Explicit selection returns from peer B to A without changing A's
         // content route. A captured mobile token must still be retired.

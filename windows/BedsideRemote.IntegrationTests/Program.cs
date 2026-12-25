@@ -294,6 +294,7 @@ try
     using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://127.0.0.1:{port}") };
     var health = await http.GetFromJsonAsync<JsonElement>("/health", token);
     using (var unpairedBrowser = await http.GetAsync("/browser/target/v1", token)) Check(unpairedBrowser.StatusCode == HttpStatusCode.Unauthorized, "Browser target requires authentication.");
+    using (var unpairedStep = await http.GetAsync("/browser/target/v2", token)) Check(unpairedStep.StatusCode == HttpStatusCode.Unauthorized, "Relative seek target requires authentication.");
     using (var unpairedApps = await http.GetAsync("/apps", token)) Check(unpairedApps.StatusCode == HttpStatusCode.Unauthorized, "Installed media apps are not exposed before authentication.");
     using (var anonymous = await http.GetAsync("/context/v1", token))
         Check(anonymous.StatusCode == HttpStatusCode.Unauthorized && foregroundSamples == 0, "Anonymous context requests cannot sample Windows focus");
@@ -335,6 +336,7 @@ try
         var catalog = await appResponse.Content.ReadFromJsonAsync<JsonElement>(token);
         Check(appResponse.IsSuccessStatusCode && catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "drag") && catalog.GetProperty("apps").EnumerateArray().Any(item => item.GetProperty("appId").GetString() == "youtube"), "Authenticated app catalog exposes fixed identities and optional controls without changing state snapshots.");
         Check(catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "keyStudio"), "Extended keys are advertised by the authenticated companion.");
+        Check(catalog.GetProperty("controls").EnumerateArray().Any(control => control.GetString() == "relativeSeekV1"), "New target schema explicitly negotiated from authenticated catalogue.");
         try { engine.Apps.Launch("powershell.exe"); throw new Exception("Arbitrary app was launched."); }
         catch (InvalidOperationException) { checks++; }
     }
@@ -344,6 +346,15 @@ try
         using var targetResponse = await http.SendAsync(targetRequest, token);
         var target = await targetResponse.Content.ReadFromJsonAsync<JsonElement>(token);
         Check(targetResponse.IsSuccessStatusCode && targetResponse.Headers.CacheControl?.NoStore == true && target.GetProperty("target").ValueKind == JsonValueKind.Null, "Authenticated no-store browser target is null without a routed extension.");
+    }
+    using (var stepRequest = new HttpRequestMessage(HttpMethod.Get, "/browser/target/v2"))
+    {
+        stepRequest.Headers.Authorization = new("Bearer", credential);
+        using var stepResponse = await http.SendAsync(stepRequest, token);
+        var target = await stepResponse.Content.ReadFromJsonAsync<JsonElement>(token);
+        Check(stepResponse.IsSuccessStatusCode && stepResponse.Headers.CacheControl?.NoStore == true &&
+            target.GetProperty("version").GetInt32() == 2 && target.EnumerateObject().Count() == 2 &&
+            target.GetProperty("target").ValueKind == JsonValueKind.Null, "Authenticated optional v2 target reports null without a routed extension.");
     }
     checks += await GuardedRoutes.RunAsync(new Storage(Path.Combine(root, "guarded-routes")), token);
     Check(credential.Length == 44 && server.Devices.Length == 1, "Per-device credentials issued.");
@@ -355,6 +366,9 @@ try
     await native.ConnectAsync(5000, token);
     var featureOffer = await ReadNative(native);
     Check(featureOffer.GetProperty("type").GetString() == "native.features" && featureOffer.GetProperty("features")[0].GetString() == "guardedBrowserV1", "New agent offers guarded routing before normal native commands.");
+    var stepOffer = await ReadNative(native);
+    Check(stepOffer.GetProperty("type").GetString() == "native.stepOffer" && stepOffer.EnumerateObject().Count() == 2,
+        "Relative intent has a separate exact no-ID offer; legacy state remains accepted.");
     await SendNativeState(native, "dQw4w9WgXcQ", false);
     var browserState = await ReadUntil(socket, x => x.GetProperty("type").GetString() == "state" && x.GetProperty("sessions").GetArrayLength() == 1);
     Check(browserState.GetProperty("extensionConnected").GetBoolean() && browserState.GetProperty("activeSessionId").GetString()!.EndsWith(":7", StringComparison.Ordinal), "Native session exposed with connection-qualified ID.");
@@ -526,6 +540,8 @@ try
                 Check(ready.GetProperty("version").GetInt32() == 1 && ready.GetProperty("type").GetString() == "native.ready", "Published native host confirms the agent pipe before the extension may report connected.");
                 var hostFeatures = await ReadNative(host.StandardOutput.BaseStream);
                 Check(hostFeatures.GetProperty("type").GetString() == "native.features", "Native host forwards optional feature offer after readiness.");
+                var hostStepOffer = await ReadNative(host.StandardOutput.BaseStream);
+                Check(hostStepOffer.GetProperty("type").GetString() == "native.stepOffer" && hostStepOffer.EnumerateObject().Count() == 2, "Native host forwards the separate optional step offer.");
                 await SendNativeState(host.StandardInput.BaseStream, "ZZZZZZZZZZZ", false);
                 var multiple = await ReadUntil(socket, x => x.GetProperty("type").GetString() == "state" && x.GetProperty("sessions").GetArrayLength() == 2);
                 var secondSession = multiple.GetProperty("sessions").EnumerateArray().Single(x => x.GetProperty("sessionId").GetString() != browserState.GetProperty("activeSessionId").GetString()).GetProperty("sessionId").GetString()!;

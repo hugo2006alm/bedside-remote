@@ -552,6 +552,9 @@ class TransportSecurityTest {
                         JsonObject(mapOf("command" to JsonPrimitive("seekBackward"))),
                     )
                 )
+                assertNull(a.relativeSeek)
+                transport.sendBrowser(a, "seekBack10", null)
+                assertNull(commands.poll(250, TimeUnit.MILLISECONDS))
                 transport.sendBrowser(a, "seek", 11.0)
                 val sent = requireNotNull(commands.poll(5, TimeUnit.SECONDS))
                 assertEquals("browser.commandFor", sent["action"]?.jsonPrimitive?.content)
@@ -612,6 +615,235 @@ class TransportSecurityTest {
                 scope.cancel()
             }
         }
+    }
+
+    @Test
+    fun negotiatedRelativeNetflixStepIsExactAndLosesAuthorityWithTheBinding() {
+        server().use { pc ->
+            val peers = java.util.concurrent.LinkedBlockingQueue<WebSocket>()
+            val commands = java.util.concurrent.LinkedBlockingQueue<JsonObject>()
+            val requests = java.util.concurrent.LinkedBlockingQueue<String>()
+            val ui = java.util.concurrent.atomic.AtomicReference(BrowserControlState())
+            val errors = java.util.concurrent.LinkedBlockingQueue<String>()
+            val route = "12345678-1234-1234-1234-123456789abc"
+            val player =
+                """{"platform":"netflix","tabId":1,"title":"Episode","paused":true,"position":1,"duration":600,"ended":false,"capabilities":["seek","playPause"]}"""
+            val state =
+                """{"type":"state","version":1,"extensionConnected":true,"activeSessionId":"peer:1","sessions":[{"sessionId":"peer:1","tabId":1,"platform":"netflix","title":"Episode"}],"playback":$player}"""
+            fun target(relative: Boolean) =
+                """{"version":2,"target":{"sessionId":"peer:1","routeId":"$route","playback":$player,"relativeSeek":$relative}}"""
+            val response = java.util.concurrent.atomic.AtomicReference(target(true))
+            pc.dispatcher =
+                object : okhttp3.mockwebserver.Dispatcher() {
+                    override fun dispatch(
+                        request: okhttp3.mockwebserver.RecordedRequest
+                    ): MockResponse =
+                        when (request.path) {
+                            "/ws" ->
+                                MockResponse()
+                                    .withWebSocketUpgrade(
+                                        object : WebSocketListener() {
+                                            override fun onOpen(
+                                                webSocket: WebSocket,
+                                                response: Response,
+                                            ) {
+                                                peers.add(webSocket)
+                                            }
+
+                                            override fun onMessage(
+                                                webSocket: WebSocket,
+                                                text: String,
+                                            ) {
+                                                commands.add(
+                                                    WireJson.parseToJsonElement(text).jsonObject
+                                                )
+                                            }
+
+                                            override fun onClosing(
+                                                webSocket: WebSocket,
+                                                code: Int,
+                                                reason: String,
+                                            ) {
+                                                webSocket.close(code, reason)
+                                            }
+                                        }
+                                    )
+                            "/apps" ->
+                                MockResponse()
+                                    .setBody(
+                                        """{"version":1,"controls":["guardedBrowserV1","relativeSeekV1"],"apps":[]}"""
+                                    )
+                            "/browser/target/v2" -> {
+                                assertEquals(
+                                    "Bearer paired-token",
+                                    request.getHeader("Authorization"),
+                                )
+                                assertEquals("no-store", request.getHeader("Cache-Control"))
+                                requests.add("v2")
+                                MockResponse().setBody(response.get())
+                            }
+                            "/browser/target/v1" -> {
+                                requests.add("v1")
+                                MockResponse().setResponseCode(404)
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                }
+            fun waitFor(predicate: () -> Boolean) {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6)
+                while (!predicate() && System.nanoTime() < deadline) Thread.sleep(10)
+                assertTrue(predicate())
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val transport =
+                RemoteTransport(scope, {}, {}, { errors.add(it) }, {}, onBrowser = { ui.set(it) })
+            try {
+                transport.connect(
+                    PairedComputer(
+                        "desk",
+                        "Desk",
+                        "127.0.0.1",
+                        pc.port,
+                        fingerprint,
+                        "paired-token",
+                    )
+                )
+                val peer = requireNotNull(peers.poll(5, TimeUnit.SECONDS))
+                peer.send(state)
+                transport.setBrowserVisible(true)
+                waitFor { ui.get().binding?.relativeSeek == true }
+                val ready = requireNotNull(ui.get().binding)
+                transport.sendBrowser(ready, "seekBack10", 89.0)
+                assertNull(
+                    transport.send(
+                        "browser.commandFor",
+                        JsonObject(
+                            mapOf(
+                                "sessionId" to JsonPrimitive(ready.sessionId),
+                                "routeId" to JsonPrimitive(route),
+                                "command" to JsonPrimitive("seekBack10"),
+                                "delta" to JsonPrimitive(-10),
+                            )
+                        ),
+                        browserBinding = ready,
+                    )
+                )
+                assertNull(
+                    transport.send(
+                        "browser.command",
+                        JsonObject(mapOf("command" to JsonPrimitive("seekBack10"))),
+                    )
+                )
+                assertNull(
+                    transport.send(
+                        "media.command",
+                        JsonObject(mapOf("command" to JsonPrimitive("seekForward10"))),
+                    )
+                )
+                assertNull(commands.poll(250, TimeUnit.MILLISECONDS))
+                transport.sendBrowser(ready, "seekBack10", null)
+                val sent = requireNotNull(commands.poll(5, TimeUnit.SECONDS))
+                assertEquals("browser.commandFor", sent["action"]?.jsonPrimitive?.content)
+                assertEquals(
+                    JsonObject(
+                        mapOf(
+                            "sessionId" to JsonPrimitive("peer:1"),
+                            "routeId" to JsonPrimitive(route),
+                            "command" to JsonPrimitive("seekBack10"),
+                        )
+                    ),
+                    sent["payload"],
+                )
+                response.set(target(false))
+                waitFor { ui.get().binding?.relativeSeek == false }
+                val unsupported = requireNotNull(ui.get().binding)
+                assertNotEquals(ready, unsupported)
+                transport.sendBrowser(ready, "seekForward10", null)
+                transport.sendBrowser(unsupported, "seekForward10", null)
+                peer.send(
+                    """{"version":1,"type":"ack","id":${sent["id"]},"ok":false,"error":"expired step"}"""
+                )
+                assertNull(commands.poll(250, TimeUnit.MILLISECONDS))
+                assertNull(errors.poll(250, TimeUnit.MILLISECONDS))
+                transport.sendBrowser(unsupported, "seek", 30.0)
+                val absolute = requireNotNull(commands.poll(5, TimeUnit.SECONDS))
+                assertEquals(JsonPrimitive(30.0), absolute["payload"]?.jsonObject?.get("position"))
+                response.set(target(true))
+                waitFor { ui.get().binding?.relativeSeek == true }
+                val nextReady = requireNotNull(ui.get().binding)
+                assertNotEquals(ready, nextReady)
+                transport.sendBrowser(ready, "seekBack10", null)
+                assertNull(commands.poll(250, TimeUnit.MILLISECONDS))
+                transport.sendBrowser(nextReady, "seekForward10", null)
+                val forward = requireNotNull(commands.poll(5, TimeUnit.SECONDS))
+                assertEquals(
+                    JsonPrimitive("seekForward10"),
+                    forward["payload"]?.jsonObject?.get("command"),
+                )
+                peer.send(
+                    """{"version":1,"type":"ack","id":${forward["id"]},"ok":false,"error":"step unavailable"}"""
+                )
+                assertEquals("step unavailable", errors.poll(5, TimeUnit.SECONDS))
+                assertNull(commands.poll(250, TimeUnit.MILLISECONDS))
+                // Malformed v2 must not silently become a valid legacy target.
+                response.set(target(true).replace("\"version\":2", "\"version\":1"))
+                waitFor { ui.get().guarded && ui.get().binding == null }
+                transport.sendBrowser(nextReady, "seekForward10", null)
+                assertNull(commands.poll(250, TimeUnit.MILLISECONDS))
+                assertFalse(requests.contains("v1"))
+            } finally {
+                transport.disconnect()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun browserStepOfferPreservesAbsoluteOnlyOnOlderOrOtherPlayers() {
+        val v1 =
+            """{"version":1,"target":{"sessionId":"peer:1","routeId":"12345678-1234-1234-1234-123456789abc","playback":{"platform":"netflix","tabId":1,"title":"Episode","paused":true,"position":1,"duration":2,"ended":false,"capabilities":["seek"]}}}"""
+        val v2 =
+            v1.replace("\"version\":1", "\"version\":2")
+                .replace("\"playback\":", "\"relativeSeek\":true,\"playback\":")
+        assertNull(decodeBrowserTarget(200, v2))
+        assertNull(decodeBrowserTarget(200, v1, expectedVersion = 2))
+        val ready = requireNotNull(decodeBrowserTarget(200, v2, expectedVersion = 2))
+        for (invalid in
+            listOf(
+                v2.replace("\"relativeSeek\":true,", ""),
+                v2.replace("\"relativeSeek\":true", "\"relativeSeek\":null"),
+                v2.replace("\"relativeSeek\":true", "\"relativeSeek\":\"true\""),
+                v2.replace("\"relativeSeek\":true", "\"relativeSeek\":1"),
+                v2.replace("\"netflix\"", "\"youtube\""),
+                v2.replace("\"seek\"", "\"playPause\""),
+            )) {
+            assertNull(decodeBrowserTarget(200, invalid, expectedVersion = 2))
+        }
+        val legacy = BrowserBinding("old", "peer:1", ready.routeId)
+        val supported = BrowserBinding("new", "peer:1", ready.routeId, relativeSeek = true)
+        val unsupported = BrowserBinding("disabled", "peer:1", ready.routeId, relativeSeek = false)
+        assertEquals(
+            BrowserStep("seekBack10", null),
+            BrowserStep.make(false, ready.playback, supported),
+        )
+        assertEquals(
+            BrowserStep("seekForward10", null),
+            BrowserStep.make(true, ready.playback.copy(paused = false), supported),
+        )
+        assertNull(BrowserStep.make(true, ready.playback, unsupported))
+        assertEquals(BrowserStep("seek", 0.0), BrowserStep.make(false, ready.playback, legacy))
+        assertEquals(BrowserStep("seek", 2.0), BrowserStep.make(true, ready.playback, legacy))
+        assertEquals(
+            BrowserStep("seek", 2.0),
+            BrowserStep.make(true, ready.playback.copy(platform = "youtube"), unsupported),
+        )
+        assertEquals(BrowserMode.UNKNOWN, BrowserMode.negotiate(listOf("relativeSeekV1")))
+        assertEquals(BrowserMode.LEGACY, BrowserMode.negotiate(listOf("other")))
+        assertEquals(1, BrowserMode.negotiate(listOf("guardedBrowserV1")).targetVersion)
+        assertEquals(
+            2,
+            BrowserMode.negotiate(listOf("guardedBrowserV1", "relativeSeekV1")).targetVersion,
+        )
     }
 
     @Test

@@ -1,5 +1,5 @@
 import { confirmed, DomAdapter, readyVideo, visible } from './player';
-import type { Command } from '../protocol';
+import type { Command, StepCommand } from '../protocol';
 
 function titleText(element: Element | null): string {
   if (!element) return '';
@@ -58,13 +58,63 @@ export class NetflixAdapter extends DomAdapter {
     return undefined;
   }
 
-  private async seek(position: number | undefined, guard: () => void): Promise<void> {
+  private stepVideo(): HTMLVideoElement | null {
+    if (!/^\/watch\//.test(this.doc.location.pathname)) return null;
+    const visibleVideos = Array.from(this.doc.querySelectorAll<HTMLVideoElement>(
+      '[data-uia="watch-video"] video, .watch-video video')).filter(visible);
+    // Do not rank ambiguous media for a new relative operation.
+    return visibleVideos.length === 1 && this.video() === visibleVideos[0] ? visibleVideos[0]! : null;
+  }
+
+  stepAvailable(): boolean {
+    const video = this.stepVideo();
+    return !!video && Number.isFinite(video.currentTime) && video.currentTime >= 0 &&
+      this.state(false).capabilities.includes('seek');
+  }
+
+  // Resolve a fixed relative intent from the selected media at dispatch, not
+  // from the phone's progress sample. Paused playback may need a public
+  // timeline reveal first. Never perform a second or unguarded operation.
+  async step(command: StepCommand, guard: () => void): Promise<void> {
+    guard();
+    if (command !== 'seekBack10' && command !== 'seekForward10') throw new Error('Unsupported relative seek.');
+    const video = this.stepVideo();
+    if (!video || !this.stepAvailable() || video.seeking) throw new Error('Relative seek is unavailable or the player is still seeking.');
+    const source = video.currentSrc, path = this.doc.location.pathname, paused = video.paused;
+    const sameMedia = () => video.isConnected && this.stepVideo() === video && video.currentSrc === source &&
+      this.doc.location.pathname === path;
+    const same = () => sameMedia() && video.paused === paused;
+    let bar: HTMLElement | undefined;
+    if (paused) {
+      bar = this.timeline(video);
+      if (!bar) {
+        const rect = video.getBoundingClientRect();
+        guard(); video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
+          bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * 0.8
+        }));
+        await confirmed(() => { guard(); return !same() || !!this.timeline(video); }, 600);
+        bar = this.timeline(video);
+      }
+    }
+    guard();
+    if (!same() || !this.stepAvailable() || video.seeking) throw new Error('Netflix changed the selected player before relative seeking.');
+    if (paused && !bar) throw new Error('Netflix timeline is unavailable. Open the playback controls and try again.');
+    const position = Math.min(video.duration, Math.max(0, video.currentTime + (command === 'seekForward10' ? 10 : -10)));
+    await this.seek(position, () => {
+      guard();
+      if (!sameMedia()) throw new Error('Netflix changed the selected player while relative seeking.');
+    }, { video, bar });
+  }
+
+  private async seek(position: number | undefined, guard: () => void,
+    prepared?: { video: HTMLVideoElement; bar?: HTMLElement }): Promise<void> {
     guard();
     const video = this.video();
     if (!video || !this.state(false).capabilities.includes('seek') ||
         typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
       throw new Error('Seek is unavailable or the position is invalid.');
     }
+    if (prepared && (prepared.video !== video || video.seeking)) throw new Error('Netflix changed the selected player before relative seeking.');
     if (position > video.duration) throw new Error('Seek position exceeds video duration.');
     const path = this.doc.location.pathname;
     const duration = video.duration;
@@ -119,6 +169,7 @@ export class NetflixAdapter extends DomAdapter {
         await super.execute('seek', position, guard);
       } else {
         let bar = this.timeline(video);
+        if (prepared && (!bar || bar !== prepared.bar)) throw new Error('Netflix timeline changed before relative seeking.');
         if (!bar) {
           const rect = video.getBoundingClientRect();
           guard(); video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
@@ -143,9 +194,30 @@ export class NetflixAdapter extends DomAdapter {
             if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
               throw new Error('Netflix timeline has an invalid range.');
             }
-            const value = String(min + fraction * (max - min));
-            submitted = true;
+            let value = String(min + fraction * (max - min));
             const setter = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set;
+            if (prepared) {
+              // A range can snap to a coarse step. Quantize using the HTML
+              // range's step base, then sanitize on a detached identical input.
+              // Never mutate the real element merely to discover its granularity.
+              let candidate = Number(value);
+              if (bar.step !== 'any') {
+                const parsed = Number(bar.step);
+                const step = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+                const fromValue = bar.getAttribute('value');
+                const base = bar.min !== '' ? min : fromValue !== null && Number.isFinite(Number(fromValue)) ? Number(fromValue) : 0;
+                const low = Math.ceil((min - base) / step), high = Math.floor((max - base) / step);
+                if (low > high) throw new Error('Netflix timeline cannot represent this relative target.');
+                candidate = base + Math.min(high, Math.max(low, Math.round((candidate - base) / step))) * step;
+              }
+              const detached = bar.cloneNode() as HTMLInputElement;
+              if (setter) setter.call(detached, String(candidate)); else detached.value = String(candidate);
+              value = detached.value;
+              const represented = (Number(value) - min) / (max - min) * duration;
+              if (!Number.isFinite(represented) || Math.abs(represented - position) > 2 || (represented - before) * direction < movement)
+                throw new Error('Netflix timeline cannot represent this relative target.');
+            }
+            submitted = true;
             guard();
             if (setter) setter.call(bar, value);
             else bar.value = value;
@@ -167,6 +239,11 @@ export class NetflixAdapter extends DomAdapter {
                   (x === undefined || Math.abs(actual - desired) < Math.abs(x - desired))) x = actual;
             }
             if (x === undefined) throw new Error('Netflix timeline has no usable pointer position. Use the player controls.');
+            if (prepared) {
+              const represented = (x - rect.left) / rect.width * duration;
+              if (!Number.isFinite(represented) || Math.abs(represented - position) > 2 || (represented - before) * direction < movement)
+                throw new Error('Netflix timeline cannot represent this relative target.');
+            }
             const y = rect.top + rect.height / 2;
             const hit = this.doc.elementFromPoint?.(x, y);
             const target = hit && bar.contains(hit) ? hit : bar;

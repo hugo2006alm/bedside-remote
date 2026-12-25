@@ -151,6 +151,7 @@ test('guarded route is offered only after feature negotiation and rejects active
   const live = new Map([[1, { id: 1, url: 'https://www.netflix.com/watch/1', active: true }],
     [2, { id: 2, url: 'https://www.netflix.com/watch/2', active: false }]]);
   const identity = new Map<number, { instance: string; routeId?: string; epoch?: string }>();
+  const stepCapable = new Map<number, string>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let hold: (() => void) | undefined;
   let delayCommand = false;
@@ -165,6 +166,8 @@ test('guarded route is offered only after feature negotiation and rejects active
       onActivated: activated, onUpdated: updated, onRemoved: removed,
       sendMessage: async (tabId: number, message: Record<string, unknown>) => {
         if (message.type === 'player.identity') return { ...identity.get(tabId), url: live.get(tabId)?.url };
+        if (message.type === 'player.stepIdentity') return stepCapable.has(tabId)
+          ? { ...identity.get(tabId), url: live.get(tabId)?.url, ready: true, stepRouteId: stepCapable.get(tabId) } : undefined;
         if (message.type === 'player.snapshot') return { ok: true };
         if (message.type === 'player.routeReset' || message.type === 'player.routeInvalidate') {
           resets.push({ tabId, epoch: message.epoch as string, type: message.type }); return { ok: true };
@@ -264,5 +267,59 @@ test('guarded route is offered only after feature negotiation and rejects active
     activated.emit({ tabId: 2 });
     assert.equal((await command('selected-after-removal', 2, renewedB))?.ok, true);
     assert.equal(playerCommands.length, 3);
+    const stepState = () => (nativeOut.filter(message => message.type === 'browser.stepState').at(-1)?.tabs as Record<string, unknown>[])
+      ?.find(tab => tab.tabId === 2);
+    nativeMessage.emit({ version: 1, type: 'native.stepOffer', extra: true }); await wait();
+    assert.equal(stepState(), undefined, 'malformed offer does not negotiate');
+    assert.equal((await command('pre-offer-step', 2, renewedB, 'seekBack10'))?.ok, false);
+    nativeMessage.emit({ version: 1, type: 'native.stepOffer' }); await wait();
+    assert.equal(stepState()?.stepReady, false, 'new agent and old content remain guarded but without new capability');
+    assert.equal((await command('old-content', 2, renewedB, 'seekBack10'))?.ok, false);
+    const stepA = webcrypto.randomUUID();
+    stepCapable.set(2, stepA);
+    await report(2, 'two', renewedB, newEpoch, 4);
+    assert.equal(stepState()?.stepReady, true);
+    assert.equal(stepState()?.stepRouteId, stepA);
+    assert.equal((await command('not-v2-step', 2, renewedB, 'seekBack10'))?.ok, false);
+    assert.equal((await command('admit-step', 2, stepA, 'seekBack10'))?.ok, true);
+    const dispatched = playerCommands.at(-1)!;
+    assert.equal(dispatched.tabId, 2);
+    assert.equal((dispatched.message.command as Record<string,unknown>).command, 'seekBack10');
+    assert.equal((dispatched.message.command as Record<string,unknown>).position, undefined);
+    const count = playerCommands.length;
+    await report(2, 'two', renewedB, newEpoch, 5, ['playPause']);
+    assert.equal(stepState()?.stepReady, false);
+    assert.equal((await command('cap-lost-step', 2, stepA, 'seekForward10'))?.ok, false);
+    assert.equal(playerCommands.length, count);
+    const stepB = webcrypto.randomUUID();
+    stepCapable.set(2, stepB);
+    await report(2, 'two', renewedB, newEpoch, 6);
+    assert.equal(stepState()?.stepRouteId, stepB);
+    assert.equal((await command('stale-gen', 2, stepA, 'seekForward10'))?.ok, false);
+    assert.equal(playerCommands.length, count);
+    // Keep an acknowledgement pending across loss/reacquisition.
+    delayCommand = true;
+    nativeMessage.emit({ version: 1, type: 'browser.routedCommand', id: 'late-step-ack', tabId: 2, expectedRouteId: stepB, command: 'seekForward10' });
+    await wait();
+    assert.ok(hold);
+    stepCapable.delete(2);
+    await report(2, 'two', renewedB, newEpoch, 7);
+    const stepC = webcrypto.randomUUID();
+    stepCapable.set(2, stepC);
+    await report(2, 'two', renewedB, newEpoch, 8);
+    delayCommand = false;
+    hold(); hold = undefined;
+    await wait();
+    assert.equal(nativeOut.find(message => message.id === 'late-step-ack')?.ok, false);
+    assert.equal(stepState()?.stepRouteId, stepC);
+    assert.equal(playerCommands.length, count + 1);
+    activated.emit({ tabId: 99 }); activated.emit({ tabId: 2 });
+    assert.equal((await command('step-aba', 2, stepC, 'seekForward10'))?.ok, false, 'route retirement applies to relative steps too');
+    assert.equal(playerCommands.length, count + 1);
+    await runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') })[0];
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    assert.equal(nativeOut.at(-1)?.type, 'browser.state');
+    offer(); await wait();
+    assert.equal(nativeOut.at(-1)?.type, 'browser.routedState', 'old guarded agent after reconnect never receives step frames');
   } finally { hold?.(); for (const timer of timers) clearTimeout(timer); }
 });

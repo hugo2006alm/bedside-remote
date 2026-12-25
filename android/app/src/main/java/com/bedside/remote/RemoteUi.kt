@@ -1557,6 +1557,8 @@ internal fun PlaybackPanel(
                     }
                 }
                 val seekable = browserSeekAvailable(caps, playback.duration)
+                val back = BrowserStep.make(false, playback, binding)
+                val forward = BrowserStep.make(true, playback, binding)
                 LaunchedEffect(seekable, motion.visible, choosingTab) {
                     if (!seekable || !motion.visible || choosingTab) {
                         seeking = null
@@ -1564,7 +1566,7 @@ internal fun PlaybackPanel(
                     }
                 }
                 if (prioritizeEpisodeActions) contextActions()
-                if (seekable || "playPause" in caps) {
+                if (back != null || forward != null || "playPause" in caps) {
                     BoxWithConstraints(
                         Modifier.fillMaxWidth()
                             .height(heroHeight)
@@ -1585,7 +1587,7 @@ internal fun PlaybackPanel(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (seekable)
+                            if (back != null)
                                 CeramicTransport(
                                     Icons.Rounded.Replay10,
                                     "Browser back 10 seconds",
@@ -1598,11 +1600,7 @@ internal fun PlaybackPanel(
                                         motion.powerSaving,
                                     { pressing["back"] = it },
                                 ) {
-                                    actions.browser(
-                                        binding,
-                                        "seek",
-                                        (playback.position - 10).coerceAtLeast(0.0),
-                                    )
+                                    actions.browser(binding, back.command, back.position)
                                 }
                             if ("playPause" in caps)
                                 CeramicTransport(
@@ -1620,7 +1618,7 @@ internal fun PlaybackPanel(
                                 ) {
                                     actions.browser(binding, "playPause", null)
                                 }
-                            if (seekable)
+                            if (forward != null)
                                 CeramicTransport(
                                     Icons.Rounded.Forward10,
                                     "Browser forward 10 seconds",
@@ -1633,14 +1631,7 @@ internal fun PlaybackPanel(
                                         motion.powerSaving,
                                     { pressing["forward"] = it },
                                 ) {
-                                    actions.browser(
-                                        binding,
-                                        "seek",
-                                        (playback.position + 10).coerceAtMost(
-                                            if (playback.duration > 0) playback.duration
-                                            else Double.MAX_VALUE
-                                        ),
-                                    )
+                                    actions.browser(binding, forward.command, forward.position)
                                 }
                         }
                     }

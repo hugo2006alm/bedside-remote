@@ -67,20 +67,10 @@ public sealed class RemoteServer
         app.MapGet("/apps", async context =>
         {
             if (AuthenticatedDeviceId(context) == null) { context.Response.StatusCode = 401; return; }
-            await context.Response.WriteAsJsonAsync(new { version = 1, controls = new[] { "drag", "desktopNavigation", "keyStudio", "guardedBrowserV1" }, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
+            await context.Response.WriteAsJsonAsync(new { version = 1, controls = new[] { "drag", "desktopNavigation", "keyStudio", "guardedBrowserV1", "relativeSeekV1" }, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
         });
-        app.MapGet("/browser/target/v1", async context =>
-        {
-            var deviceId = AuthenticatedDeviceId(context);
-            if (deviceId == null) { context.Response.StatusCode = 401; return; }
-            var snapshot = engine.BrowserTargetSnapshot();
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, Protocol.Json);
-            lock (deviceLock)
-                if (!devices.Any(d => d.DeviceId == deviceId)) { context.Response.StatusCode = 401; return; }
-            if (bytes.Length > 4096) { context.Response.StatusCode = 503; return; }
-            context.Response.ContentType = "application/json";
-            await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
-        });
+        app.MapGet("/browser/target/v1", context => BrowserTargetAsync(context, false));
+        app.MapGet("/browser/target/v2", context => BrowserTargetAsync(context, true));
         app.MapGet("/context/v1", async context =>
         {
             var deviceId = AuthenticatedDeviceId(context);
@@ -94,6 +84,18 @@ public sealed class RemoteServer
         app.MapPost("/pair", PairAsync);
         app.MapGet("/ws", ConnectAsync);
         await app.StartAsync(token);
+    }
+    private async Task BrowserTargetAsync(HttpContext context, bool relativeOffer)
+    {
+        var deviceId = AuthenticatedDeviceId(context);
+        if (deviceId == null) { context.Response.StatusCode = 401; return; }
+        var snapshot = engine.BrowserTargetSnapshot(relativeOffer);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, Protocol.Json);
+        lock (deviceLock)
+            if (!devices.Any(d => d.DeviceId == deviceId)) { context.Response.StatusCode = 401; return; }
+        if (bytes.Length > 4096) { context.Response.StatusCode = 503; return; }
+        context.Response.ContentType = "application/json";
+        await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
     }
     private string? AuthenticatedDeviceId(HttpContext context)
     {

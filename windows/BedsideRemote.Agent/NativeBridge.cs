@@ -16,16 +16,28 @@ public sealed class NativeConnection(string id, Stream stream) : IDisposable
     public bool HasState { get; set; }
     private readonly SemaphoreSlim sendLock = new(1);
     internal Dictionary<int, string> Routes { get; set; } = [];
+    internal Dictionary<int, string> StepRoutes { get; set; } = [];
+    internal bool StepOffered { get; private set; }
     private sealed record PendingResult(string? RouteId, TaskCompletionSource<JsonElement> Completion);
     private readonly ConcurrentDictionary<string, PendingResult> pending = new();
     public async Task OfferFeaturesAsync(CancellationToken token)
     {
         await sendLock.WaitAsync(token);
-        try { await NativeFrames.WriteAsync(stream, JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "native.features", features = new[] { "guardedBrowserV1" } }, Protocol.Json), token); }
+        try
+        {
+            await NativeFrames.WriteAsync(stream, JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "native.features", features = new[] { "guardedBrowserV1" } }, Protocol.Json), token);
+            // Old companions ignore the separate no-ID message. Never change
+            // the guarded singleton feature envelope they already understand.
+            await NativeFrames.WriteAsync(stream, JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "native.stepOffer" }, Protocol.Json), token);
+            StepOffered = true;
+        }
         finally { sendLock.Release(); }
     }
     public async Task<JsonElement> CommandAsync(Dictionary<string, object?> message, CancellationToken cancellationToken, string? expectedRouteId = null, Func<Func<Task>, Task>? admitWrite = null)
     {
+        if (message.TryGetValue("command", out var action) && action is string name && Protocol.IsRelativeSeek(name) &&
+            (!StepOffered || expectedRouteId == null || admitWrite == null || message.ContainsKey("position")))
+            throw new InvalidOperationException("Relative seek requires an offered, guarded native route.");
         var commandId = Guid.NewGuid().ToString();
         message["version"] = 1; message["type"] = expectedRouteId == null ? "browser.command" : "browser.routedCommand"; message["id"] = commandId;
         if (expectedRouteId != null) message["expectedRouteId"] = expectedRouteId;

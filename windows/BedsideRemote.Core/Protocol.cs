@@ -11,6 +11,8 @@ public static partial class Protocol
     public const int MaxBytes = 65536;
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static readonly string[] BrowserCommands = ["playPause", "seek", "skipIntro", "skipRecap", "nextEpisode", "fullscreen", "subtitles", "audio"];
+    public static readonly string[] RelativeSeekCommands = ["seekBack10", "seekForward10"];
+    public static bool IsRelativeSeek(string command) => RelativeSeekCommands.Contains(command, StringComparer.Ordinal);
     public static void Fields(JsonElement value, params string[] allowed)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new FormatException("Expected an object.");
@@ -67,7 +69,7 @@ public static partial class Protocol
             case "browser.navigateFor": Fields(p, "sessionId", "routeId", "key"); Text(p, "sessionId"); RouteId(p, "routeId"); OneOf(Text(p, "key"), ["up", "down", "left", "right", "enter", "escape"]); break;
             case "browser.commandFor":
                 Fields(p, "sessionId", "routeId", "command", "position"); Text(p, "sessionId"); RouteId(p, "routeId");
-                var guardedName = Text(p, "command"); OneOf(guardedName, BrowserCommands);
+                var guardedName = Text(p, "command"); OneOf(guardedName, [.. BrowserCommands, .. RelativeSeekCommands]);
                 if (guardedName == "seek") Number(p, "position", 0, double.MaxValue);
                 else if (p.TryGetProperty("position", out _)) throw new FormatException("Position only applies to seek.");
                 break;

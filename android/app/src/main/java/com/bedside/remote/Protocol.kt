@@ -193,8 +193,48 @@ data class Playback(
     val error: String? = null,
 )
 
+internal enum class BrowserMode(val targetVersion: Int? = null) {
+    UNKNOWN,
+    LEGACY,
+    GUARDED(1),
+    GUARDED_RELATIVE(2);
+
+    companion object {
+        fun negotiate(controls: List<String>): BrowserMode =
+            if ("relativeSeekV1" in controls) {
+                if ("guardedBrowserV1" in controls) GUARDED_RELATIVE else UNKNOWN
+            } else if ("guardedBrowserV1" in controls) GUARDED else LEGACY
+    }
+}
+
 // A locally revocable render/gesture ticket; never substitute a newer target.
-data class BrowserBinding(val revision: String, val sessionId: String, val routeId: String?)
+data class BrowserBinding(
+    val revision: String,
+    val sessionId: String,
+    val routeId: String?,
+    // null means v1/legacy; false means v2 explicitly has no current step support.
+    val relativeSeek: Boolean? = null,
+)
+
+// A negotiated step never turns into an absolute seek using a sampled clock.
+internal data class BrowserStep(val command: String, val position: Double?) {
+    companion object {
+        fun isRelative(command: String?): Boolean =
+            command == "seekBack10" || command == "seekForward10"
+
+        fun make(forward: Boolean, playback: Playback, binding: BrowserBinding): BrowserStep? {
+            if (!browserSeekAvailable(playback.capabilities, playback.duration)) return null
+            if (playback.platform == "netflix" && binding.relativeSeek != null) {
+                if (!binding.relativeSeek || binding.routeId == null) return null
+                return BrowserStep(if (forward) "seekForward10" else "seekBack10", null)
+            }
+            val position =
+                if (forward) (playback.position + 10).coerceAtMost(playback.duration)
+                else (playback.position - 10).coerceAtLeast(0.0)
+            return BrowserStep("seek", position)
+        }
+    }
+}
 
 data class BrowserControlState(
     val guarded: Boolean = false,
@@ -207,6 +247,7 @@ internal data class BrowserTarget(
     val sessionId: String,
     val routeId: String,
     val playback: Playback,
+    val relativeSeek: Boolean? = null,
 ) {
     fun matches(selectedSession: String?, selectedPlayback: Playback?): Boolean =
         sessionId == selectedSession &&
@@ -214,17 +255,25 @@ internal data class BrowserTarget(
             playback.platform == selectedPlayback?.platform
 }
 
-internal fun decodeBrowserTarget(status: Int, json: String): BrowserTarget? {
-    if (status != 200 || json.toByteArray().size > 4096) return null
+internal fun decodeBrowserTarget(
+    status: Int,
+    json: String,
+    expectedVersion: Int = 1,
+): BrowserTarget? {
+    if (status != 200 || expectedVersion !in 1..2 || json.toByteArray().size > 4096) return null
     return runCatching {
             val fields = WireJson.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject
             require(
                 fields.keys == setOf("version", "target") &&
-                    fields["version"] == kotlinx.serialization.json.JsonPrimitive(1)
+                    fields["version"] == JsonPrimitive(expectedVersion)
             )
             if (fields["target"] == kotlinx.serialization.json.JsonNull) return null
             val target = fields["target"] as JsonObject
-            require(target.keys == setOf("sessionId", "routeId", "playback"))
+            val targetKeys = setOf("sessionId", "routeId", "playback")
+            if (expectedVersion == 2) {
+                require(target.keys == targetKeys + "relativeSeek")
+                require(target["relativeSeek"] in setOf(JsonPrimitive(true), JsonPrimitive(false)))
+            } else require(target.keys == targetKeys)
             require(
                 setOf("sessionId", "routeId").all {
                     val field = target[it]
@@ -273,6 +322,10 @@ internal fun decodeBrowserTarget(status: Int, json: String): BrowserTarget? {
                     result.routeId != "00000000-0000-0000-0000-000000000000"
             )
             val playback = result.playback
+            require(
+                result.relativeSeek != true ||
+                    (playback.platform == "netflix" && "seek" in playback.capabilities)
+            )
             require(
                 playback.tabId >= 0 &&
                     playback.platform in setOf("youtube", "netflix") &&

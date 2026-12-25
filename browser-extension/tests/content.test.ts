@@ -367,3 +367,182 @@ for (const variant of ['watch', 'shorts'] as const) {
     });
   }
 }
+
+test('relative content intent needs the exact opted-in content lease and is never replayed', async () => {
+  const dom = new JSDOM('<div data-uia="watch-video"><video></video></div>', {
+    url: 'https://www.netflix.com/watch/1', runScripts: 'outside-only'
+  });
+  const doc = dom.window.document;
+  const video = doc.querySelector('video')!;
+  let time = 103.5, source = 'blob:fixture-a';
+  const writes: number[] = [];
+  Object.defineProperties(video, {
+    getClientRects: { value: () => [{ width: 10, height: 10 }] }, readyState: { value: 4 },
+    duration: { value: 240 }, paused: { value: false }, currentSrc: { get: () => source },
+    seekable: { value: { length: 1, start: () => 0, end: () => 240 } },
+    currentTime: { get: () => time, set: value => { writes.push(value); time = value; } }
+  });
+  const reports: Record<string, unknown>[] = [];
+  let listen!: (message: unknown) => Promise<Record<string, unknown>>;
+  Object.assign(dom.window, {
+    browser: { runtime: {
+      sendMessage: async (message: Record<string, unknown>) => { reports.push(message); return { ok: true }; },
+      onMessage: { addListener: (handler: typeof listen) => { listen = handler; } }
+    } },
+    setInterval: () => 1, clearInterval: () => {}
+  });
+  const bundled = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+  const epoch = '11111111-2222-4333-8444-555555555555';
+  const call = (id: string, routeId: unknown, command: string, position?: number) =>
+    listen({ type: 'player.command', command: { version: 1, type: 'browser.routedCommand', id,
+      tabId: 1, expectedRouteId: routeId, command, ...(position === undefined ? {} : { position }) } });
+  try {
+    dom.window.eval(bundled.outputFiles[0]!.text);
+    await listen({ type: 'player.routeReset', epoch });
+    const identity = await listen({ type: 'player.identity' });
+    assert.equal(identity.ready, undefined, 'legacy identity shape unchanged');
+    const routeId = identity.routeId;
+    assert.equal((await call('before-opt-in', routeId, 'seekBack10')).ok, false);
+    assert.deepEqual(writes, []);
+    assert.equal((await listen({ type: 'player.stepIdentity', epoch: '00000000-0000-0000-0000-000000000001', routeId })).ok, false);
+    const proof = await listen({ type: 'player.stepIdentity', epoch, routeId });
+    assert.equal(proof.ready, true);
+    assert.notEqual(proof.stepRouteId, routeId);
+    assert.equal((await call('legacy-route-is-not-step', routeId, 'seekBack10')).ok, false);
+    assert.equal((await call('step-a', proof.stepRouteId, 'seekBack10')).ok, true);
+    assert.equal((await call('step-a', proof.stepRouteId, 'seekBack10')).ok, false);
+    assert.deepEqual(writes, [93.5]);
+    assert.equal((await call('absolute-a', routeId, 'seek', 100)).ok, true);
+    assert.deepEqual(writes, [93.5, 100], 'absolute target is not rewritten');
+    source = 'blob:fixture-b';
+    assert.equal((await call('stale-a', proof.stepRouteId, 'seekForward10')).ok, false);
+    const newRoute = (await listen({ type: 'player.identity' })).routeId;
+    assert.notEqual(newRoute, routeId);
+    assert.equal((await call('new-too-early', newRoute, 'seekForward10')).ok, false);
+    const newProof = await listen({ type: 'player.stepIdentity', epoch, routeId: newRoute });
+    assert.equal(newProof.ready, true);
+    assert.notEqual(newProof.stepRouteId, proof.stepRouteId);
+    assert.equal((await call('new-step', newProof.stepRouteId, 'seekForward10')).ok, true);
+    assert.deepEqual(writes, [93.5, 100, 110]);
+    assert.equal(JSON.stringify(reports).includes('stepReady'), false, 'legacy content reports unchanged');
+    assert.equal(JSON.stringify(reports).includes('blob:fixture'), false, 'no private media source emitted');
+  } finally { dom.window.close(); }
+});
+
+for (const initiallyReady of [true, false]) {
+  test(`relative readiness transitions publish unchanged paused state (initiallyReady=${initiallyReady})`, async () => {
+    const dom = new JSDOM('<div data-uia="watch-video"><video></video><div data-uia="timeline-bar"></div></div>', {
+      url: 'https://www.netflix.com/watch/1', runScripts: 'outside-only'
+    });
+    try {
+      const doc = dom.window.document, video = doc.querySelector('video')!, extra = doc.createElement('video');
+      let time = 20, now = 1000, writes = 0;
+      const rect = { x: 0, y: 0, top: 0, left: 0, right: 120, bottom: 10, width: 120, height: 10 };
+      Object.defineProperties(video, {
+        getClientRects: { value: () => [rect] }, readyState: { value: 4 }, duration: { value: 120 },
+        paused: { value: true }, seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+        currentTime: { get: () => time, set: value => { writes++; time = value; } }
+      });
+      Object.defineProperty(extra, 'getClientRects', { value: () => [rect] });
+      const parent = video.parentElement!;
+      if (!initiallyReady) parent.append(extra);
+      let listener!: (value: unknown) => Promise<Record<string, unknown>>, tick!: () => void;
+      const reports: Record<string, unknown>[] = [];
+      dom.window.Date.now = () => now;
+      Object.assign(dom.window, {
+        browser: { runtime: {
+          sendMessage: async (value: Record<string, unknown>) => { reports.push(value); return { ok: true }; },
+          onMessage: { addListener: (handler: typeof listener) => { listener = handler; } }
+        } },
+        setInterval: (callback: () => void) => { tick = callback; return 1; }, clearInterval: () => {}
+      });
+      const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+      dom.window.eval(bundle.outputFiles[0]!.text);
+      const epoch = '11111111-2222-4333-8444-555555555555';
+      await listener({ type: 'player.routeReset', epoch });
+      const routeId = (await listener({ type: 'player.identity' })).routeId;
+      const probe = () => listener({ type: 'player.stepIdentity', epoch, routeId });
+      const sample = async () => { now += 1000; tick(); await new Promise(resolve => setImmediate(resolve)); };
+      const first = await probe();
+      assert.equal(first.ready === true, initiallyReady);
+      await sample(); // Settle opt-in; state remains byte-equivalent apart from the revision.
+      const before = reports.length;
+      if (initiallyReady) parent.append(extra); else extra.remove();
+      await sample();
+      assert.equal(reports.length, before + 1, 'readiness-only transition must relay even for paused unchanged media');
+      assert.equal((await listener({ type: 'player.identity' })).routeId, routeId, 'ordinary legacy route remains stable');
+      const changed = await probe();
+      assert.equal(changed.ready === true, !initiallyReady);
+      if (initiallyReady) {
+        const loss = reports.length;
+        extra.remove();
+        await sample();
+        assert.equal(reports.length, loss + 1, 'readiness reacquisition must relay');
+        const restored = await probe();
+        assert.equal(restored.ready, true);
+        assert.equal(typeof first.stepRouteId, 'string');
+        assert.notEqual(restored.stepRouteId, first.stepRouteId);
+        assert.equal((await listener({ type: 'player.command', command: { version: 1, type: 'browser.routedCommand',
+          id: 'expired-step', tabId: 1, expectedRouteId: first.stepRouteId, command: 'seekBack10' } })).ok, false);
+        assert.equal(writes, 0);
+      } else {
+        assert.equal(typeof changed.stepRouteId, 'string');
+      }
+    } finally { dom.window.close(); }
+  });
+}
+
+test('observed ambiguity loss and restoration during a paused reveal revokes the dispatched step', async () => {
+  const dom = new JSDOM('<div data-uia="watch-video"><video></video><div data-uia="timeline-bar" hidden></div></div>', {
+    url: 'https://www.netflix.com/watch/1', runScripts: 'outside-only'
+  });
+  const doc = dom.window.document, video = doc.querySelector('video')!, extra = doc.createElement('video');
+  const bar = doc.querySelector<HTMLElement>('[data-uia="timeline-bar"]')!;
+  try {
+    let time = 30, clicks = 0, direct = 0;
+    const rect = { x: 0, y: 0, top: 0, left: 0, right: 120, bottom: 10, width: 120, height: 10 };
+    Object.defineProperties(video, {
+      getClientRects: { value: () => [rect] }, getBoundingClientRect: { value: () => rect },
+      readyState: { value: 4 }, duration: { value: 120 }, paused: { value: true },
+      seekable: { value: { length: 1, start: () => 0, end: () => 120 } },
+      currentTime: { get: () => time, set: value => { direct++; time = value; } }
+    });
+    Object.defineProperties(bar, { getClientRects: { value: () => [rect] }, getBoundingClientRect: { value: () => rect } });
+    Object.defineProperty(extra, 'getClientRects', { value: () => [rect] });
+    bar.onclick = e => { clicks++; time = e.clientX; };
+    let listener!: (value: unknown) => Promise<Record<string, unknown>>, tick!: () => void;
+    Object.assign(dom.window, {
+      browser: { runtime: {
+        sendMessage: async () => ({ ok: true }),
+        onMessage: { addListener: (handler: typeof listener) => { listener = handler; } }
+      } }, setInterval: (callback: () => void) => { tick = callback; return 1; }, clearInterval: () => {}
+    });
+    const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+    dom.window.eval(bundle.outputFiles[0]!.text);
+    const epoch = '11111111-2222-4333-8444-555555555555';
+    await listener({ type: 'player.routeReset', epoch });
+    const routeId = (await listener({ type: 'player.identity' })).routeId;
+    const probe = () => listener({ type: 'player.stepIdentity', epoch, routeId });
+    const first = await probe();
+    let hover = 0;
+    video.addEventListener('mousemove', () => {
+      hover++;
+      video.parentElement!.append(extra);
+      tick(); // Loss is observed, then the original legacy route resumes.
+      extra.remove();
+      tick();
+      bar.hidden = false;
+    }, { once: true });
+    const call = (id: string, generation: unknown) => listener({ type: 'player.command', command: {
+      version: 1, type: 'browser.routedCommand', id, tabId: 1, expectedRouteId: generation, command: 'seekForward10'
+    } });
+    assert.equal((await call('during-reveal', first.stepRouteId)).ok, false);
+    assert.equal(hover, 1, 'dispatch reached the paused reveal, not a shallow rejection');
+    assert.equal(direct, 0); assert.equal(clicks, 0); assert.equal(time, 30);
+    assert.equal((await listener({ type: 'player.identity' })).routeId, routeId);
+    const next = await probe();
+    assert.equal(next.ready, true); assert.notEqual(next.stepRouteId, first.stepRouteId);
+    assert.equal((await call('new-step', next.stepRouteId)).ok, true);
+    assert.equal(clicks, 1); assert.equal(time, 40);
+  } finally { dom.window.close(); }
+});

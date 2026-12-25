@@ -14,7 +14,6 @@ final class RemoteModel {
     private(set) var guardedPlayback: Snapshot.Playback?
     private var browserFreshUntil = ContinuousClock.now
     private var browserMode: BrowserMode = .unknown
-    private enum BrowserMode { case unknown, legacy, guarded }
     @ObservationIgnored private var browserVisible = false
     @ObservationIgnored private var selectingBrowser = false
     @ObservationIgnored private var expectedBrowserSelection: String?
@@ -23,7 +22,7 @@ final class RemoteModel {
     @ObservationIgnored private var browserPollRevision = UUID()
 
     var browserPlayback: Snapshot.Playback? {
-        browserMode == .guarded ? guardedPlayback : snapshot?.playback
+        browserMode.targetVersion != nil ? guardedPlayback : snapshot?.playback
     }
 
     private func clearBrowser() {
@@ -47,7 +46,7 @@ final class RemoteModel {
     private func currentBrowser(_ binding: BrowserBinding) -> Bool {
         guard browserMode != .unknown else { return false }
         return binding.admits(current: browserBinding, selectedSession: snapshot?.activeSessionId,
-                              guarded: browserMode == .guarded, fresh: ContinuousClock.now < browserFreshUntil,
+                              guarded: browserMode.targetVersion != nil, fresh: ContinuousClock.now < browserFreshUntil,
                               visibleAndConnected: connected && browserVisible && !selectingBrowser)
     }
 
@@ -66,7 +65,7 @@ final class RemoteModel {
     }
 
     private func startBrowserPoll() {
-        guard !isPreview, active, connected, browserVisible, browserMode == .guarded,
+        guard !isPreview, active, connected, browserVisible, let version = browserMode.targetVersion,
               !selectingBrowser, let selected = snapshot?.activeSessionId,
               expectedBrowserSelection == nil || expectedBrowserSelection == selected,
               browserTask == nil, let computer = current else { return }
@@ -76,7 +75,7 @@ final class RemoteModel {
         browserTask = Task { [weak self] in
             let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 3)
             defer { session.invalidateAndCancel() }
-            var req = URLRequest(url: computer.endpoint.url("https", "/browser/target/v1"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+            var req = URLRequest(url: computer.endpoint.url("https", "/browser/target/v\(version)"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
             req.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
             req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             while !Task.isCancelled {
@@ -92,14 +91,18 @@ final class RemoteModel {
                         guard data.count < 4096 else { throw BrowserTargetError.invalid }
                         data.append(byte)
                     }
-                    target = try BrowserTarget.decode(data)
+                    target = try BrowserTarget.decode(data, expectedVersion: version)
                 } catch { target = nil }
                 guard let self, !Task.isCancelled, self.generation == generation,
                       self.browserPollRevision == revision, self.browserVisible, self.connected else { return }
                 if let target, target.matches(selectedSession: self.snapshot?.activeSessionId, selectedPlayback: self.snapshot?.playback),
                    ContinuousClock.now < sampledAt + .seconds(3) {
-                    if self.browserBinding?.sessionId != target.sessionId || self.browserBinding?.routeId != target.routeId {
-                        self.browserBinding = BrowserBinding(revision: UUID(), sessionId: target.sessionId, routeId: target.routeId)
+                    if self.browserBinding?.sessionId != target.sessionId ||
+                        self.browserBinding?.routeId != target.routeId ||
+                        self.browserBinding?.relativeSeek != target.relativeSeek {
+                        // A revoke/re-offer on the same route retires old steps and ACKs.
+                        self.browserBinding = BrowserBinding(revision: UUID(), sessionId: target.sessionId,
+                                                             routeId: target.routeId, relativeSeek: target.relativeSeek)
                     }
                     self.guardedPlayback = target.playback
                     self.browserFreshUntil = sampledAt + .seconds(3)
@@ -449,7 +452,7 @@ final class RemoteModel {
                 data.append(byte)
             }
             let value = try Catalog.decode(data)
-            return (value, value.controls.contains("guardedBrowserV1") ? .guarded : .legacy)
+            return (value, BrowserMode.negotiate(value.controls))
         } catch {
             if (error as? RemoteError) == .revoked { throw error }
             try Task.checkCancellation()
@@ -575,7 +578,10 @@ final class RemoteModel {
     }
 
     private func validBrowserCommand(_ action: String, payload: [String: Any], binding: BrowserBinding?) -> Bool {
-        guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: payload["command"] as? String) else { return false }
+        let requested = payload["command"] as? String
+        guard !BrowserWireAdmission.rejectsRawRelativeSeek(action, command: requested) else { return false }
+        let relative = BrowserStep.isRelative(requested)
+        guard !relative || action == "browser.commandFor" else { return false }
         guard ["browser.command", "browser.commandFor", "browser.navigate", "browser.navigateFor"].contains(action) else { return true }
         guard let binding, currentBrowser(binding) else { return false }
         if let route = binding.routeId {
@@ -583,8 +589,13 @@ final class RemoteModel {
                   payload["sessionId"] as? String == binding.sessionId else { return false }
         } else if action.hasSuffix("For") { return false }
         if action.hasPrefix("browser.command") {
-            guard let command = payload["command"] as? String,
-                  browserPlayback?.capabilities.contains(command) == true else { return false }
+            if relative {
+                guard browserMode == .guardedRelative, binding.relativeSeek == true,
+                      browserPlayback?.platform == "netflix", browserPlayback?.capabilities.contains("seek") == true,
+                      Set(payload.keys) == ["sessionId", "routeId", "command"] else { return false }
+            } else {
+                guard let command = requested, browserPlayback?.capabilities.contains(command) == true else { return false }
+            }
         } else {
             guard let key = payload["key"] as? String, ["up", "down", "left", "right", "enter", "escape"].contains(key) else { return false }
         }
@@ -690,7 +701,7 @@ final class RemoteModel {
         if item.action == "browser.select" {
             selectingBrowser = false
             // A timeout may leave selection uncertain; require fresh endpoint/next socket state.
-            if browserMode == .guarded { startBrowserPoll() }
+            if browserMode.targetVersion != nil { startBrowserPoll() }
             else if error == nil { refreshLegacyBrowser() }
         }
         if let browser = item.browser, !currentBrowser(browser) { return }
@@ -698,14 +709,17 @@ final class RemoteModel {
     }
 
     func browser(_ command: String, position: Double? = nil, binding: BrowserBinding?) {
-        guard let binding, currentBrowser(binding), browserPlayback?.capabilities.contains(command) == true else { return }
+        guard let binding else { return }
         var payload: [String: Any] = ["command": command]
         if let position { payload["position"] = position }
+        let action: String
         if let route = binding.routeId {
             payload["sessionId"] = binding.sessionId
             payload["routeId"] = route
-            send("browser.commandFor", payload, browser: binding)
-        } else { send("browser.command", payload, browser: binding) }
+            action = "browser.commandFor"
+        } else { action = "browser.command" }
+        guard validBrowserCommand(action, payload: payload, binding: binding) else { return }
+        send(action, payload, browser: binding)
     }
 
     func browserNavigate(_ key: String, binding: BrowserBinding?) {
