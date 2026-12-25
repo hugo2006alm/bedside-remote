@@ -405,13 +405,13 @@ test('Netflix ignores a retained spinner or browse preview and waits for context
   dom.window.close();
 });
 
-function timeline(dom: JSDOM, video: HTMLVideoElement) {
+function timeline(dom: JSDOM, video: HTMLVideoElement, width = 120) {
   const bar = dom.window.document.createElement('div');
   bar.dataset.uia = 'timeline-bar';
   bar.setAttribute('role', 'slider');
   Object.defineProperties(bar, {
-    getClientRects: { value: () => [{ width: 120, height: 10 }] },
-    getBoundingClientRect: { value: () => ({ left: 20, top: 50, width: 120, height: 10 }) }
+    getClientRects: { value: () => [{ width, height: 10 }] },
+    getBoundingClientRect: { value: () => ({ left: 20, top: 50, width, height: 10 }) }
   });
   video.parentElement!.append(bar);
   return bar;
@@ -445,6 +445,40 @@ for (const paused of [true, false]) {
       assert.equal(video.currentTime, 90);
       assert.equal(video.paused, paused);
       assert.equal(video.seeking, false);
+    } finally { dom.window.close(); }
+  });
+}
+
+for (const paused of [true, false]) {
+  test('Netflix uses the closest visible time on a pixel-quantized timeline (paused=' + paused + ')', async () => {
+    const { dom, video, adapter } = await fixture('netflix');
+    try {
+      if (!paused) await video.play();
+      let position = 1800;
+      const duration = 7200;
+      const width = 640;
+      Object.defineProperties(video, {
+        duration: { value: duration },
+        currentTime: { get: () => position, set: () => { throw new Error('Unsafe raw long seek'); } }
+      });
+      // Chromium exposes integer coordinates on constructed MouseEvents, while
+      // JSDOM retains fractions. Model the coordinates dispatched to the slider.
+      const Mouse = dom.window.MouseEvent;
+      Object.defineProperty(dom.window, 'MouseEvent', {
+        value: class extends Mouse {
+          override get clientX() { return Math.floor(super.clientX); }
+        }
+      });
+      const bar = timeline(dom, video, width);
+      const clicks: number[] = [];
+      bar.onclick = event => {
+        clicks.push(event.clientX);
+        position = (event.clientX - 20) / width * duration;
+      };
+      await adapter.execute('seek', 5399);
+      assert.deepEqual(clicks, [500]);
+      assert.equal(video.currentTime, 5400);
+      assert.equal(video.paused, paused);
     } finally { dom.window.close(); }
   });
 }

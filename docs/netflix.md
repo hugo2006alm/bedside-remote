@@ -60,6 +60,12 @@ including up to eight seconds to confirm a long seek; ordinary commands
 keep their existing timeout. State publication cannot block the confirmed
 seek acknowledgement.
 
+Custom timelines use the nearest mouse coordinate the browser can deliver
+inside the selected bar rather than always rounding down on Chromium.
+The normal confirmation tolerance, pause preservation, and one-attempt
+policy still apply; a timeline unable to reach the requested position
+does not report success.
+
 Regression fixtures cover far jumps in both playback states, the native
 range and custom timeline, controls initially hidden, an unrelated volume
 slider, short seeks, playback state preservation, unavailable timelines,

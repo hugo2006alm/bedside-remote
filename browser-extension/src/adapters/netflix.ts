@@ -153,7 +153,20 @@ export class NetflixAdapter extends DomAdapter {
             guard(); bar.dispatchEvent(new view.Event('change', { bubbles: true }));
           } else {
             const rect = bar.getBoundingClientRect();
-            const x = rect.left + Math.min(rect.width - 0.5, Math.max(0.5, rect.width * fraction));
+            const desired = rect.left + rect.width * fraction;
+            const inset = Math.min(0.5, rect.width / 2);
+            const right = rect.left + rect.width;
+            const inside = Math.min(right - inset, Math.max(rect.left + inset, desired));
+            // Chromium can floor MouseEvent coordinates. Use the closest
+            // coordinate the browser reports inside the visible timeline,
+            // not a fractional point that the player will never receive.
+            let x: number | undefined;
+            for (const candidate of [inside, Math.floor(inside), Math.ceil(inside)]) {
+              const actual = new view.MouseEvent('click', { clientX: candidate }).clientX;
+              if (actual >= rect.left && actual < right &&
+                  (x === undefined || Math.abs(actual - desired) < Math.abs(x - desired))) x = actual;
+            }
+            if (x === undefined) throw new Error('Netflix timeline has no usable pointer position. Use the player controls.');
             const y = rect.top + rect.height / 2;
             const hit = this.doc.elementFromPoint?.(x, y);
             const target = hit && bar.contains(hit) ? hit : bar;
