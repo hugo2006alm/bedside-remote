@@ -21,6 +21,8 @@ test('background tracks multiple tabs, explicit selection, reload and native com
   let snapshotRequests = 0;
   let connections = 0;
   let nativeError: { message: string } | undefined;
+  let delayLegacy = false;
+  let releaseLegacy: (() => void) | undefined;
   const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   const live = new Map([[1, { id: 1, url, active: true }], [2, { id: 2, url: 'https://www.netflix.com/watch/123', active: false }]]);
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -39,7 +41,9 @@ test('background tracks multiple tabs, explicit selection, reload and native com
       sendMessage: async (tabId: number, message: { type: string }) => {
         if (message.type === 'player.identity') return { instance: identities.get(tabId), url: live.get(tabId)?.url };
         if (message.type === 'player.snapshot') { snapshotRequests++; return { ok: true }; }
-        playerCommands.push({ tabId, message }); return { ok: true };
+        playerCommands.push({ tabId, message });
+        if (delayLegacy) await new Promise<void>(resolve => { releaseLegacy = resolve; });
+        return { ok: true };
       }
     },
     alarms: { onAlarm: new EventBus(), create: async () => {} }
@@ -138,7 +142,23 @@ test('background tracks multiple tabs, explicit selection, reload and native com
     nativeMessage.emit({ version: 1, type: 'browser.command', id: 'legacy-confirm', command: 'selectTab', tabId: 132 });
     await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal((await status()).connected, true, 'a valid legacy command confirms an older host without a ready notice');
-  } finally { for (const timer of timers) clearTimeout(timer); }
+    const count = playerCommands.length;
+    delayLegacy = true;
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'old-inflight', command: 'playPause', tabId: 132 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(releaseLegacy);
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'old-queued', command: 'playPause', tabId: 132 });
+    await Promise.all(runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') }));
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    delayLegacy = false; releaseLegacy(); releaseLegacy = undefined;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(playerCommands.length, count + 1, 'queued legacy command cannot cross native reconnection');
+    assert.equal(nativeOut.some(message => message.id === 'old-inflight' || message.id === 'old-queued'), false, 'retired results cannot go to new port');
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'new-after-reconnect', command: 'playPause', tabId: 132 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(playerCommands.length, count + 2);
+    assert.equal(nativeOut.find(message => message.id === 'new-after-reconnect')?.ok, true);
+  } finally { releaseLegacy?.(); for (const timer of timers) clearTimeout(timer); }
 });
 
 test('guarded route is offered only after feature negotiation and rejects active, document, capability and reconnect races', async () => {

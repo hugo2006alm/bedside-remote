@@ -9,7 +9,10 @@ function failureMessage(cause: unknown, fallback: string): string {
 }
 export class NativeLink {
   private port: browser.runtime.Port | null = null;
+  private generation: symbol | undefined;
+  get connectionGeneration() { return this.generation; }
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private retryToken: symbol | undefined;
   private attempts = 0;
   private confirmed = false;
   private epoch: string | undefined;
@@ -22,24 +25,59 @@ export class NativeLink {
   constructor(private receive: (message: unknown) => void, private changed: () => void) {}
   get connected() { return this.port !== null && this.confirmed; }
   get connecting() { return this.port !== null && this.awaiting; }
-  private clearHandshake() { if (this.handshake) { clearTimeout(this.handshake); this.handshake = undefined; } }
-  reconnect() {
-    const previous = this.port;
+  private clearHandshake() {
+    if (this.handshake !== undefined) { clearTimeout(this.handshake); this.handshake = undefined; }
+  }
+  private clearRetry() {
+    this.retryToken = undefined;
+    if (this.retry !== undefined) { clearTimeout(this.retry); this.retry = undefined; }
+  }
+  private clearConnection() {
     this.port = null;
+    this.generation = undefined;
     this.confirmed = false;
     this.epoch = undefined;
     this.stepOffer = false;
     this.awaiting = false;
     this.clearHandshake();
-    previous?.disconnect();
+  }
+  private closePort(port: browser.runtime.Port | null) {
+    try { port?.disconnect(); } catch { /* Already closed or invalidated. */ }
+  }
+  private scheduleRetry() {
+    if (this.retry !== undefined) return;
+    const token = Symbol();
+    this.retryToken = token;
+    this.retry = setTimeout(() => {
+      if (this.retryToken !== token) return; // A manual reconnect may have cancelled this callback.
+      this.retry = undefined;
+      this.retryToken = undefined;
+      this.connect();
+    }, reconnectDelay(this.attempts++));
+  }
+  private failedPort(port: browser.runtime.Port, reason: string, close: boolean) {
+    if (this.port !== port) return;
+    // Fence all old callbacks before disconnecting a potentially reentrant port.
+    this.clearConnection();
+    if (close) this.closePort(port);
+    this.lastError = reason;
+    this.scheduleRetry();
+    this.changed();
+  }
+  reconnect() {
+    const previous = this.port;
+    this.clearRetry();
+    this.clearConnection();
+    this.closePort(previous);
     this.connect();
   }
   connect() {
-    if (this.port) return;
-    if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
+    // Background alarms are a recovery mechanism, not a way around backoff.
+    if (this.port || this.retry !== undefined) return;
     try {
       const port = browser.runtime.connectNative(HOST_NAME);
       this.port = port;
+      this.generation = Symbol();
       this.confirmed = false;
       this.epoch = undefined;
       this.stepOffer = false;
@@ -63,36 +101,35 @@ export class NativeLink {
           this.changed();
         }
         else if (changedFeatures) this.changed();
-        if (!ready && !features) this.receive(message);
+        if (this.port === port && !ready && !features) this.receive(message);
       });
       port.onDisconnect.addListener(() => {
         if (this.port !== port) return;
-        this.port = null;
-        this.clearHandshake(); this.confirmed = false; this.epoch = undefined; this.stepOffer = false; this.awaiting = false;
-        this.lastError = failureMessage(port.error ?? browser.runtime.lastError, 'Windows agent disconnected or Native Messaging host is not registered.');
-        this.changed();
-        this.retry = setTimeout(() => this.connect(), reconnectDelay(this.attempts++));
+        this.failedPort(port, failureMessage(port.error ?? browser.runtime.lastError,
+          'Windows agent disconnected or Native Messaging host is not registered.'), false);
       });
       this.handshake = setTimeout(() => {
         if (this.port !== port || this.confirmed) return;
-        this.handshake = undefined; this.awaiting = false;
-        this.lastError = 'Windows has not confirmed the connection. Start or update Bedside Remote, then retry.';
-        this.changed();
+        this.failedPort(port, 'Windows has not confirmed the connection. Start or update Bedside Remote; retrying automatically.', true);
       }, 5000);
       this.changed();
     } catch (cause) {
-      this.port = null;
-      this.clearHandshake(); this.confirmed = false; this.epoch = undefined; this.stepOffer = false; this.awaiting = false;
-      this.lastError = failureMessage(cause, 'Cannot connect to the Windows Native Messaging host.');
-      this.changed();
-      this.retry = setTimeout(() => this.connect(), reconnectDelay(this.attempts++));
+      const reason = failureMessage(cause, 'Cannot connect to the Windows Native Messaging host.');
+      if (this.port) this.failedPort(this.port, reason, true);
+      else {
+        this.clearConnection();
+        this.lastError = reason;
+        this.scheduleRetry();
+        this.changed();
+      }
     }
   }
   send(message: unknown) {
-    if (!this.port) return;
+    const port = this.port;
+    if (!port) return;
     // Browser owns framing. Keep UTF-8 payload within the agent's stricter 64 KiB cap.
     if (new TextEncoder().encode(JSON.stringify(message)).length > 65_536) throw new Error('Native message exceeds 64 KiB.');
-    try { this.port.postMessage(message); }
-    catch { this.port.disconnect(); }
+    try { port.postMessage(message); }
+    catch (cause) { this.failedPort(port, failureMessage(cause, 'Could not send to the Windows Native Messaging host.'), true); }
   }
 }

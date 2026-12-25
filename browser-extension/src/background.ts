@@ -19,7 +19,9 @@ const invalidationRequests = new Map<number, string>();
 const awaitActivation = -1;
 const native = new NativeLink(message => {
   const epoch = native.guardedEpoch;
-  commands = commands.then(() => receiveNative(message, epoch)).catch(() => {});
+  const peer = native.connectionGeneration;
+  if (peer !== undefined)
+    commands = commands.then(() => receiveNative(message, epoch, peer)).catch(() => {});
 }, linkChanged);
 
 function requestRoute(tabId: number, instance: string) {
@@ -138,7 +140,11 @@ async function probeStep(tabId: number, instance: string, epoch: string, routeId
   return undefined;
 }
 
-async function execute(command: NativeCommand, epoch?: string): Promise<Result> {
+function requirePeer(peer: symbol) {
+  if (native.connectionGeneration !== peer) throw new Error('The original native connection closed.');
+}
+async function execute(command: NativeCommand, epoch: string | undefined, peer: symbol): Promise<Result> {
+  requirePeer(peer);
   if (command.type === 'browser.routedCommand') {
     const target = command.tabId === undefined ? undefined : tabs.get(command.tabId);
     const relative = isStep(command.command);
@@ -179,15 +185,18 @@ async function execute(command: NativeCommand, epoch?: string): Promise<Result> 
     if (targetId !== undefined) {
       // Clear the old natural-ended latch before navigation; never advance for reload.
       forget(targetId);
+      requirePeer(peer);
       await browser.tabs.update(targetId, { url, active: true });
     } else {
       targetId = (await browser.tabs.create({ url, active: true })).id;
     }
+    requirePeer(peer);
     if (targetId === undefined) throw new Error('The browser did not create a YouTube tab.');
     if (native.guardedEpoch) selectTab(targetId, tabs.has(targetId));
     else activeTabId = targetId;
     const deadline = Date.now() + 12_000;
     while (Date.now() < deadline) {
+      requirePeer(peer);
       const state = tabs.get(targetId)?.state;
       if (state?.videoId === videoId && state.capabilities.includes('playPause')) {
         if (state.paused) return sendPlayer(targetId, { ...command, command: 'playPause', url: undefined });
@@ -200,6 +209,7 @@ async function execute(command: NativeCommand, epoch?: string): Promise<Result> 
   const targetId = command.tabId ?? activeTabId;
   if (targetId === undefined || !tabs.has(targetId)) throw new Error('No compatible player tab is available.');
   selectTab(targetId, true);
+  requirePeer(peer);
   return sendPlayer(targetId, command);
 }
 async function sendPlayer(tabId: number, command: NativeCommand): Promise<Result> {
@@ -215,7 +225,9 @@ async function sendPlayer(tabId: number, command: NativeCommand): Promise<Result
     return result as unknown as Result;
   } finally { if (timeout) clearTimeout(timeout); }
 }
-async function receiveNative(value: unknown, epoch?: string) {
+async function receiveNative(value: unknown, epoch: string | undefined, peer: symbol) {
+  // Even the old unguarded envelope belongs to exactly one physical port.
+  if (native.connectionGeneration !== peer) return;
   let command: NativeCommand;
   try { command = parseNativeCommand(value); }
   catch {
@@ -228,8 +240,9 @@ async function receiveNative(value: unknown, epoch?: string) {
     return;
   }
   let result: Result;
-  try { result = await execute(command, epoch); }
+  try { result = await execute(command, epoch, peer); }
   catch (cause) { result = { ok: false, error: cause instanceof Error ? cause.message : 'Browser action failed.' }; }
+  if (native.connectionGeneration !== peer) return;
   if (command.type === 'browser.routedCommand') {
     if (epoch && epoch === native.guardedEpoch)
       native.send({ version: 1, type: 'browser.guardedResult', id: command.id, routeId: command.expectedRouteId, ...result });
