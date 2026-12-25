@@ -109,8 +109,13 @@ public static class GuardedRoutes
         object StepTab(int id, string route, string? generation) =>
             new { platform = "netflix", tabId = id, routeId = route, stepReady = generation != null, stepRouteId = generation, title = "Fixture", paused = false, position = 100, duration = 240, ended = false, capabilities = new[] { "seek" } };
         Task State(int active, bool ready, string firstRoute) =>
-            engine.UpdateNativeAsync(native, NativeProtocol.Parse(JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "browser.stepState", activeTabId = active,
-                tabs = new[] { StepTab(1, firstRoute, ready ? generationA : null), StepTab(2, b, generationB) } }, Protocol.Json)), token);
+            engine.UpdateNativeAsync(native, NativeProtocol.Parse(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                version = 1,
+                type = "browser.stepState",
+                activeTabId = active,
+                tabs = new[] { StepTab(1, firstRoute, ready ? generationA : null), StepTab(2, b, generationB) }
+            }, Protocol.Json)), token);
         JsonElement Target(bool v2 = true) => JsonSerializer.SerializeToElement(engine.BrowserTargetSnapshot(v2), Protocol.Json).GetProperty("target");
         string Lease(bool v2 = true) => Target(v2).GetProperty("routeId").GetString()!;
         Command Step(string session, string lease, string command = "seekBack10") => new(Guid.NewGuid(), 1, "browser.commandFor", JsonSerializer.SerializeToElement(new { sessionId = session, routeId = lease, command }));

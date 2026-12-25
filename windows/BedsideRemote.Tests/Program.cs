@@ -137,8 +137,14 @@ foreach (var command in new[] { "seekBack10", "seekForward10" })
     Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command })), "Legacy action cannot carry relative intent");
 }
 var stepRouteId = Guid.NewGuid().ToString("D");
-var stepState = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "browser.stepState", activeTabId = 1, tabs = new[] {
-    new { platform = "netflix", tabId = 1, routeId, stepReady = true, stepRouteId, title = "Fixture", paused = true, position = 10, duration = 120, ended = false, capabilities = new[] { "seek" } } } });
+var stepState = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    version = 1,
+    type = "browser.stepState",
+    activeTabId = 1,
+    tabs = new[] {
+    new { platform = "netflix", tabId = 1, routeId, stepReady = true, stepRouteId, title = "Fixture", paused = true, position = 10, duration = 120, ended = false, capabilities = new[] { "seek" } } }
+});
 Check(NativeProtocol.Parse(stepState).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean(), "Negotiated step frame has exact per-tab readiness");
 var stepJson = Encoding.UTF8.GetString(stepState);
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true,", "", StringComparison.Ordinal))), "Readiness is required, not inferred");
