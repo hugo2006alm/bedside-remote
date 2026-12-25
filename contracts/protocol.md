@@ -169,3 +169,70 @@ result from a disconnected native port is discarded. This route is explicit
 browser selection only, not Windows foreground detection. The mobile UI must
 negotiate and bind gestures before enabling contextual auto-follow; legacy
 clients have no new protection.
+
+### Optional Netflix relative ten-second seek (v1)
+
+Relative intent is separate from the existing absolute `seek`. The two
+fixed commands `seekBack10` and `seekForward10` are permitted only on
+`browser.commandFor {sessionId,routeId,command}` and
+`browser.routedCommand {version:1,type,id,tabId,expectedRouteId,command}`.
+Neither accepts `position`, a duration, or any extra field. They are never
+valid on the legacy `browser.command` or generic desktop media route.
+The complete legacy command, capability and state allowlists are unchanged.
+
+The agent advertises `relativeSeekV1` as an additional authenticated
+`GET /apps` control. Clients that recognize this marker use the separate
+`GET /browser/target/v2` endpoint (same pinned TLS and bearer, no-store,
+4 KiB maximum). It returns exactly `{version:2,target:null}` or
+`{version:2,target:{sessionId,routeId,playback,relativeSeek:boolean}}`.
+The v1 endpoint and WebSocket state are unchanged. Only a selected Netflix
+route with ordinary seek capability and current companion/content support
+can report `relativeSeek:true`. A distinct v2 selection lease, never the existing v1 ordinary-selection
+lease, retires when the negotiated readiness generation changes; even a
+ready-to-ready generation change retires the old v2 ticket. Only that current
+v2 ticket admits a fixed step. The existing three-second client freshness and
+queued-command admission apply. A failed/malformed v2 response never
+downgrades a connection that advertised the marker.
+
+After the unchanged singleton `native.features` message, an updated
+agent sends a separate no-ID `{version:1,type:"native.stepOffer"}`.
+An old companion ignores this message and emits the same legacy or routed
+state. Only after receiving the offer on the current negotiated connection
+does an updated companion emit `browser.stepState`, with exactly the
+routed-state fields plus required Boolean `stepReady` and `stepRouteId` per
+tab (canonical distinct UUID when ready, null otherwise). Old agents
+never receive this new state. A true value requires an exact non-null route,
+Netflix playback, positive finite duration and the existing seek capability.
+The companion verifies the current top document, connection epoch and
+ordinary route with a relative-capability probe. The generation is separate
+from the ordinary route and changes after any observed readiness loss or route
+invalidation; readiness-only transitions trigger reports even if the ordinary
+paused playback sample is identical. Updated background with old or unconfirmed
+content does not advertise readiness. A relative routed command and its result
+use the exact `stepRouteId` in the existing route fields; ordinary commands
+and results continue using the original content route. Connection changes and
+route invalidation discard support. Native step metadata is stripped from
+legacy state and v1 targets. All frames retain the 64 KiB limit.
+
+Mobile admission, agent admission under the native send lock, background
+dispatch and content execution all recheck the selected route and capability.
+The live generation also fences delayed timeline reveal, dispatch and ACK;
+late successes for a retired generation are rejected. The content operation rejects ambiguous media, recomputes the target from
+the same live media clock immediately before dispatch (after revealing a
+paused public timeline if necessary), clamps to its finite duration and
+uses one supported seek with the existing landing confirmation. For paused
+fixed steps, the native range or pointer-quantized timeline position is
+preflighted against the existing landing tolerance before dispatch; an
+unrepresentable target fails without a write. It does not
+retry, retarget, fall back to desktop input or reissue a relative operation
+as absolute. Duplicate command IDs are rejected; there is no replay across
+connections. A failed or unsupported action is reported without fabricating
+a playback change.
+
+Earlier combinations keep the existing absolute controls and protocol.
+An opted-in Netflix target that lacks relative readiness retains the
+absolute timeline and universal input but cannot send an exact step.
+Other providers keep their existing controls. The new intent is not
+inferred from a numerical difference in cached position. Upgrade of one
+component alone is safe; successful real Netflix playback and every
+mixed-version/native/upgrade check remain release gates.

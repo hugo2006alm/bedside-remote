@@ -1,8 +1,8 @@
 import { NativeLink } from './native';
 import { listen } from './messages';
-import { isNavigation, isPlayerState, isRouteId, object, onlyKeys, parseNativeCommand, platformForUrl, type NativeCommand, type Playback, type Result } from './protocol';
+import { isNavigation, isPlayerState, isRouteId, isStep, object, onlyKeys, parseNativeCommand, platformForUrl, type NativeCommand, type Playback, type Result } from './protocol';
 
-interface TabState { instance: string; state: Playback; routeId?: string; epoch?: string; revision?: number }
+interface TabState { instance: string; state: Playback; routeId?: string; epoch?: string; revision?: number; stepRouteId?: string }
 const tabs = new Map<number, TabState>();
 let activeTabId: number | undefined;
 let pendingActiveTabId: number | undefined;
@@ -10,6 +10,7 @@ let commands = Promise.resolve();
 let progressTimer: ReturnType<typeof setTimeout> | undefined;
 let lastPublish = 0;
 let linkEpoch: string | undefined;
+let linkStep = false;
 const resets = new Map<number, string>();
 const invalidatedRoutes = new Map<number, string>();
 const invalidationRequests = new Map<number, string>();
@@ -40,7 +41,15 @@ function linkChanged() {
     for (const [tabId, tab] of tabs) {
       tab.routeId = undefined;
       tab.epoch = undefined;
+      tab.stepRouteId = undefined;
       requestRoute(tabId, tab.instance);
+    }
+  }
+  if (linkStep !== native.stepOffered) {
+    linkStep = native.stepOffered;
+    for (const [tabId, tab] of tabs) {
+      tab.stepRouteId = undefined;
+      if (linkStep) void browser.tabs.sendMessage(tabId, { type: 'player.snapshot' }, { frameId: 0 }).catch(() => {});
     }
   }
   publish();
@@ -48,10 +57,15 @@ function linkChanged() {
 
 function snapshot() {
   const epoch = native.guardedEpoch;
-  const ordered = [...tabs.values()].map(item => epoch ? { ...item.state, routeId: item.epoch === epoch ? (item.routeId ?? null) : null } : item.state)
+  const step = !!epoch && native.stepOffered;
+  const ordered = [...tabs.values()].map(item => epoch ? { ...item.state, routeId: item.epoch === epoch ? (item.routeId ?? null) : null,
+    ...(step ? {
+      stepReady: item.epoch === epoch && !!item.routeId && !!item.stepRouteId,
+      stepRouteId: item.epoch === epoch && item.routeId ? (item.stepRouteId ?? null) : null
+    } : {}) } : item.state)
     .sort((a, b) => Number(b.tabId === activeTabId) - Number(a.tabId === activeTabId)).slice(0, 32);
-  const message: { version: 1; type: 'browser.state' | 'browser.routedState'; activeTabId?: number; tabs: Playback[] } = {
-    version: 1, type: epoch ? 'browser.routedState' : 'browser.state', ...(activeTabId !== undefined && tabs.has(activeTabId) && (!epoch || pendingActiveTabId === undefined) ? { activeTabId } : {}), tabs: []
+  const message: { version: 1; type: 'browser.state' | 'browser.routedState' | 'browser.stepState'; activeTabId?: number; tabs: Playback[] } = {
+    version: 1, type: step ? 'browser.stepState' : epoch ? 'browser.routedState' : 'browser.state', ...(activeTabId !== undefined && tabs.has(activeTabId) && (!epoch || pendingActiveTabId === undefined) ? { activeTabId } : {}), tabs: []
   };
   for (const state of ordered) {
     message.tabs.push(state);
@@ -83,6 +97,7 @@ function invalidateSelection(tabId: number) {
   const previous = tab.routeId;
   invalidatedRoutes.set(tabId, previous);
   tab.routeId = undefined;
+  tab.stepRouteId = undefined;
   requestInvalidation(tabId, previous);
 }
 function selectTab(tabId: number, known: boolean) {
@@ -105,15 +120,49 @@ function forget(tabId: number) {
   }
   publish();
 }
+async function probeStep(tabId: number, instance: string, epoch: string, routeId: string, url?: string, bound = 0): Promise<string | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const currentUrl = url ?? (await browser.tabs.get(tabId)).url;
+    const request = browser.tabs.sendMessage(tabId, { type: 'player.stepIdentity', epoch, routeId }, { frameId: 0 });
+    const proof: unknown = bound ? await Promise.race([request, new Promise(resolve => {
+      timeout = setTimeout(() => resolve(undefined), bound);
+    })]) : await request;
+    if (object(proof) && onlyKeys(proof, ['instance', 'url', 'epoch', 'routeId', 'ready', 'stepRouteId']) &&
+        proof.ready === true && proof.instance === instance && proof.url === currentUrl &&
+        proof.epoch === epoch && proof.routeId === routeId && isRouteId(proof.stepRouteId) && proof.stepRouteId !== routeId &&
+        (await browser.tabs.get(tabId)).url === currentUrl)
+      return proof.stepRouteId;
+  } catch { /* Older content does not implement relative seeking. */ }
+  finally { if (timeout) clearTimeout(timeout); }
+  return undefined;
+}
+
 async function execute(command: NativeCommand, epoch?: string): Promise<Result> {
   if (command.type === 'browser.routedCommand') {
     const target = command.tabId === undefined ? undefined : tabs.get(command.tabId);
+    const relative = isStep(command.command);
     if (!epoch || epoch !== native.guardedEpoch || command.tabId === undefined || activeTabId !== command.tabId || pendingActiveTabId !== undefined ||
-        !target || target.epoch !== epoch || !target.routeId || target.routeId !== command.expectedRouteId)
+        !target || target.epoch !== epoch || !target.routeId || (relative ? target.stepRouteId : target.routeId) !== command.expectedRouteId)
       throw new Error('The selected browser target changed. Refresh its controls and try again.');
-    if (!isNavigation(command.command) && !target.state.capabilities.some(cap => cap === command.command))
+    if (relative && (!native.stepOffered || !target.stepRouteId || target.state.platform !== 'netflix'))
+      throw new Error('Relative seek is unavailable for the selected player.');
+    if (!isNavigation(command.command) && !target.state.capabilities.some(cap => cap === (isStep(command.command) ? 'seek' : command.command)))
       throw new Error('This action is unavailable for the selected player.');
-    return sendPlayer(command.tabId, command);
+    const result = await sendPlayer(command.tabId, command);
+    if (relative && result.ok) {
+      // A late success is not a success for a newer readiness generation.
+      // Independently confirm the same live document after an asynchronous ACK.
+      const current = tabs.get(command.tabId);
+      if (!native.stepOffered || epoch !== native.guardedEpoch || activeTabId !== command.tabId ||
+          pendingActiveTabId !== undefined || !current || current.instance !== target.instance ||
+          current.routeId !== target.routeId || current.stepRouteId !== command.expectedRouteId ||
+          await probeStep(command.tabId, current.instance, current.epoch!, current.routeId!, undefined, 1000) !== command.expectedRouteId ||
+          !native.stepOffered || epoch !== native.guardedEpoch || activeTabId !== command.tabId ||
+          pendingActiveTabId !== undefined || tabs.get(command.tabId)?.stepRouteId !== command.expectedRouteId)
+        throw new Error('The selected relative target changed before acknowledgement.');
+    }
+    return result;
   }
   if (command.command === 'selectTab') {
     if (command.tabId === undefined || !tabs.has(command.tabId)) throw new Error('The selected compatible tab is no longer available.');
@@ -159,7 +208,7 @@ async function sendPlayer(tabId: number, command: NativeCommand): Promise<Result
     const result: unknown = await Promise.race([
       browser.tabs.sendMessage(tabId, { type: 'player.command', command }, { frameId: 0 }),
       new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('The player did not respond.')),
-        command.command === 'seek' && tabs.get(tabId)?.state.platform === 'netflix' ? 12000 : 5000); })
+        (command.command === 'seek' || isStep(command.command)) && tabs.get(tabId)?.state.platform === 'netflix' ? 12000 : 5000); })
     ]);
     if (!object(result) || typeof result.ok !== 'boolean' || !onlyKeys(result, ['ok', 'error']) ||
         (result.error !== undefined && typeof result.error !== 'string')) throw new Error('Invalid player response.');
@@ -210,6 +259,13 @@ listen((message: unknown, sender) => {
         if (!object(current) || current.instance !== instance || current.url !== tab.url ||
             routed && (current.routeId !== routeId || current.epoch !== epoch)) return { ok: false };
       }
+      let stepRouteId: string | undefined;
+      if (native.stepOffered && routed && epoch === native.guardedEpoch && state.platform === 'netflix' && state.duration > 0 && state.capabilities.includes('seek')) {
+        // Old content remains ordinary-only. Probe the current document for
+        // the distinct readiness generation, never infer from playback.
+        stepRouteId = await probeStep(tabId, instance, epoch!, routeId!, tab.url);
+        if ((await browser.tabs.get(tabId)).url !== tab.url) return { ok: false };
+      }
       const prior = tabs.get(tabId);
       if (routed && prior?.instance === instance && prior.revision !== undefined && revision! <= prior.revision) return { ok: false };
       // A late pre-negotiation state cannot replace a current routed state.
@@ -225,7 +281,7 @@ listen((message: unknown, sender) => {
       }
       if (routed && native.guardedEpoch && !usable) { resets.delete(tabId); requestRoute(tabId, instance); return { ok: false }; }
       const previous = prior?.state;
-      tabs.set(tabId, { instance, state: { ...state, tabId }, routeId: usable ? routeId : undefined, epoch: usable ? epoch : undefined, revision });
+      tabs.set(tabId, { instance, state: { ...state, tabId }, routeId: usable ? routeId : undefined, epoch: usable ? epoch : undefined, revision, stepRouteId: usable && native.stepOffered ? stepRouteId : undefined });
       if (!usable) requestRoute(tabId, instance);
       if (pendingActiveTabId === tabId ||
           activeTabId === undefined && (!native.guardedEpoch || pendingActiveTabId === undefined)) {
@@ -235,7 +291,7 @@ listen((message: unknown, sender) => {
         if (pendingActiveTabId === tabId) pendingActiveTabId = undefined;
       }
       const stable = (value: typeof state | undefined) => value ? JSON.stringify({ ...value, tabId: undefined, position: 0 }) : '';
-      if (prior?.routeId === (usable ? routeId : undefined) && stable(previous) === stable(state)) publishProgress();
+      if (prior?.routeId === (usable ? routeId : undefined) && prior?.stepRouteId === (usable && native.stepOffered ? stepRouteId : undefined) && stable(previous) === stable(state)) publishProgress();
       else publish();
       return { ok: true };
     }).catch(() => ({ ok: false }));

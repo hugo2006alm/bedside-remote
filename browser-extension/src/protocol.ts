@@ -1,6 +1,9 @@
 export const HOST_NAME = 'com.bedside.remote';
 export const COMMANDS = ['playPause', 'seek', 'skipIntro', 'skipRecap', 'nextEpisode', 'fullscreen', 'subtitles', 'audio'] as const;
 export type Command = typeof COMMANDS[number];
+export const STEPS = ['seekBack10', 'seekForward10'] as const;
+export type StepCommand = typeof STEPS[number];
+export function isStep(command: string): command is StepCommand { return (STEPS as readonly string[]).includes(command); }
 export const NAVIGATION = ['navigateUp', 'navigateDown', 'navigateLeft', 'navigateRight', 'navigateEnter', 'navigateBack'] as const;
 export type NavigationCommand = typeof NAVIGATION[number];
 export function isNavigation(command: string): command is NavigationCommand { return (NAVIGATION as readonly string[]).includes(command); }
@@ -25,7 +28,7 @@ export interface NativeCommand {
   expectedRouteId?: string;
   id: string;
   tabId?: number;
-  command: Command | NavigationCommand | 'openYoutube' | 'selectTab';
+  command: Command | NavigationCommand | StepCommand | 'openYoutube' | 'selectTab';
   position?: number;
   url?: string;
 }
@@ -45,9 +48,10 @@ export function parseNativeCommand(value: unknown): NativeCommand {
       : ['version', 'type', 'id', 'tabId', 'command', 'position', 'url']) ||
       value.version !== 1 || !['browser.command', 'browser.routedCommand'].includes(value.type as string) || typeof value.id !== 'string' || !value.id || value.id.length > 128 ||
       (value.tabId !== undefined && (!Number.isSafeInteger(value.tabId) || (value.tabId as number) < 0)) ||
-      typeof value.command !== 'string' || ![...COMMANDS, ...NAVIGATION, 'openYoutube', 'selectTab'].includes(value.command)) throw new Error('Invalid browser command.');
+      typeof value.command !== 'string' || ![...COMMANDS, ...NAVIGATION, ...STEPS, 'openYoutube', 'selectTab'].includes(value.command)) throw new Error('Invalid browser command.');
   if (value.type === 'browser.routedCommand' &&
       (!isRouteId(value.expectedRouteId) || value.tabId === undefined || value.command === 'selectTab' || value.command === 'openYoutube')) throw new Error('Invalid guarded route.');
+  if (isStep(value.command) && value.type !== 'browser.routedCommand') throw new Error('Relative seek requires a guarded route.');
   if (value.command === 'selectTab' && value.tabId === undefined) throw new Error('Tab selection requires a tab ID.');
   if (isNavigation(value.command) && value.tabId === undefined) throw new Error('Navigation requires an explicit tab ID.');
   if (value.command === 'seek') {

@@ -3,7 +3,7 @@ import { listen } from './messages';
 import { YoutubeAdapter } from './adapters/youtube';
 import { navigate } from './navigation';
 import { RouteLease } from './route';
-import { isNavigation, isRouteId, object, onlyKeys, parseNativeCommand, platformForUrl } from './protocol';
+import { isNavigation, isRouteId, isStep, object, onlyKeys, parseNativeCommand, platformForUrl } from './protocol';
 
 const platform = platformForUrl(location.href);
 const adapter = platform === 'youtube' ? new YoutubeAdapter(document) : platform === 'netflix' ? new NetflixAdapter(document) : null;
@@ -21,6 +21,22 @@ if (adapter) {
   const instance = crypto.randomUUID();
   const route = new RouteLease();
   let epoch: string | undefined;
+  let stepEpoch: string | undefined;
+  let stepLease: string | undefined;
+  let stepContentRoute: string | undefined;
+  let lastStepSent: string | null | undefined;
+  // Only a negotiated background probe enables the independent step lease.
+  // Never reuse a generation after an observed loss, including during a delay.
+  const observeStep = (routeId: string | undefined): string | undefined => {
+    if (stopped || !epoch || stepEpoch !== epoch || !routeId || !(adapter instanceof NetflixAdapter) || !adapter.stepAvailable()) {
+      stepLease = stepContentRoute = undefined;
+    } else if (!stepLease || stepContentRoute !== routeId) {
+      stepContentRoute = routeId;
+      stepLease = crypto.randomUUID();
+    }
+    return stepLease;
+  };
+  const stepIds = new Set<string>();
   let revision = 0;
   const currentRoute = () => route.observe(location.href, adapter!.video());
   const naturalEnd = (event: Event) => {
@@ -35,6 +51,7 @@ if (adapter) {
   function stop() {
     stopped = true;
     route.reset();
+    stepLease = stepContentRoute = undefined;
     clearInterval(timer);
     observedVideo?.removeEventListener('ended', naturalEnd);
     observedVideo?.removeEventListener('playing', resumed);
@@ -45,6 +62,7 @@ if (adapter) {
   }
   function messagingFailed(cause: unknown) {
     lastState = '';
+    lastStepSent = undefined;
     if (cause instanceof Error && /extension context invalidated/i.test(cause.message)) {
       invalidated = true;
       stop();
@@ -70,14 +88,19 @@ if (adapter) {
     }
     const state = adapter!.state(ended, error);
     const routeId = epoch ? currentRoute() : undefined;
+    // The local dedup key includes readiness only after opt-in. The legacy
+    // player.state payload is exact, even when a readiness-only change relays it.
+    const step = stepEpoch && stepEpoch === epoch ? (observeStep(routeId) ?? null) : undefined;
+    const stepChanged = lastStepSent !== step;
+    lastStepSent = step;
     const routeFields = epoch ? { routeId, epoch } : {};
     const serialized = JSON.stringify({ state, ...routeFields });
-    if (!force && (serialized === lastState || Date.now() - lastSent < 1000)) return;
+    if (!force && !stepChanged && (serialized === lastState || Date.now() - lastSent < 1000)) return;
     lastState = serialized;
     lastSent = Date.now();
     try {
       const result: unknown = await browser.runtime.sendMessage({ type: 'player.state', instance, state, ...routeFields, ...(epoch ? { revision: ++revision } : {}) });
-      if (object(result) && result.ok === false) lastState = '';
+      if (object(result) && result.ok === false) { lastState = ''; lastStepSent = undefined; }
     }
     catch (cause) { messagingFailed(cause); }
   }
@@ -85,9 +108,18 @@ if (adapter) {
     if (object(message) && message.type === 'player.identity' && onlyKeys(message, ['type'])) {
       return Promise.resolve({ instance, url: location.href, ...(epoch && !stopped ? { epoch, routeId: currentRoute() } : {}) });
     }
+    if (object(message) && message.type === 'player.stepIdentity' && onlyKeys(message, ['type', 'epoch', 'routeId']) &&
+        isRouteId(message.epoch) && isRouteId(message.routeId)) {
+      if (stopped || epoch !== message.epoch || currentRoute() !== message.routeId) return Promise.resolve({ ok: false });
+      stepEpoch = epoch;
+      const stepRouteId = observeStep(message.routeId);
+      if (!stepRouteId) return Promise.resolve({ ok: false });
+      return Promise.resolve({ instance, url: location.href, epoch, routeId: message.routeId, ready: true, stepRouteId });
+    }
     if (object(message) && (message.type === 'player.routeReset' || message.type === 'player.routeInvalidate') && onlyKeys(message, ['type', 'epoch']) && isRouteId(message.epoch)) {
       if (stopped) return Promise.resolve({ ok: false });
-      if (epoch !== message.epoch || message.type === 'player.routeInvalidate') { epoch = message.epoch; route.reset(); }
+      if (epoch !== message.epoch) { stepIds.clear(); stepEpoch = undefined; }
+      if (epoch !== message.epoch || message.type === 'player.routeInvalidate') { epoch = message.epoch; stepLease = stepContentRoute = undefined; route.reset(); }
       void publish(true);
       return Promise.resolve({ ok: true });
     }
@@ -102,21 +134,34 @@ if (adapter) {
       let netflixSeek = false, guarded = false;
       try {
         const command = parseNativeCommand(message.command);
-        netflixSeek = platform === 'netflix' && command.command === 'seek';
+        netflixSeek = platform === 'netflix' && (command.command === 'seek' || isStep(command.command));
         if (command.command === 'openYoutube' || command.command === 'selectTab') throw new Error('Tab operations must be handled by the background.');
         let guard: (() => void) | undefined;
         if (command.type === 'browser.routedCommand') {
           guarded = true;
           const expectedEpoch = epoch;
+          const relative = isStep(command.command);
+          const expectedContent = currentRoute();
           guard = () => {
-            if (stopped || !expectedEpoch || epoch !== expectedEpoch || currentRoute() !== command.expectedRouteId)
+            const live = currentRoute();
+            if (stopped || !expectedEpoch || epoch !== expectedEpoch ||
+                (relative ? live !== expectedContent || observeStep(live) !== command.expectedRouteId : live !== command.expectedRouteId))
               throw new Error('The selected browser target changed. Refresh its controls and try again.');
           };
           guard();
-          if (!isNavigation(command.command) && !adapter!.state(false).capabilities.some(cap => cap === command.command))
+          if (!isNavigation(command.command) && !adapter!.state(false).capabilities.some(cap => cap === (isStep(command.command) ? 'seek' : command.command)))
             throw new Error('This action is unavailable for the selected player.');
         }
-        if (isNavigation(command.command)) navigate(document, command.command, guard);
+        if (isStep(command.command)) {
+          if (!guard || !(adapter instanceof NetflixAdapter) || !adapter.stepAvailable() ||
+              stepLease !== command.expectedRouteId) throw new Error('Relative seek is unavailable for the selected player.');
+          guard();
+          if (stepIds.has(command.id)) throw new Error('Relative seek command was already dispatched.');
+          stepIds.add(command.id);
+          if (stepIds.size > 8192) stepIds.delete(stepIds.values().next().value!);
+          await adapter.step(command.command, guard);
+          guard();
+        } else if (isNavigation(command.command)) navigate(document, command.command, guard);
         else await adapter!.execute(command.command, command.position, guard);
         error = undefined;
         return { ok: true };

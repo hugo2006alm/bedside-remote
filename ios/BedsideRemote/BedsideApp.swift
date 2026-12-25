@@ -669,9 +669,9 @@ private struct PlaybackView: View {
                 }.id(binding.revision)
             }
             HStack(spacing: 10) {
-                if player.capabilities.contains("seek"), player.duration.isFinite, player.duration > 0 {
+                if let step = BrowserStep.make(forward: false, playback: player, binding: binding) {
                     TransportKey(label: "Back ten seconds", symbol: "gobackward.10", onPressed: onInteraction) {
-                        model.browser("seek", position: max(0, player.position - 10), binding: binding)
+                        model.browser(step.command, position: step.position, binding: binding)
                     }.accessibilityIdentifier("browser-seek-back")
                 }
                 if player.capabilities.contains("playPause") {
@@ -679,9 +679,9 @@ private struct PlaybackView: View {
                         model.browser("playPause", binding: binding)
                     }.accessibilityIdentifier("browser-play-pause")
                 }
-                if player.capabilities.contains("seek"), player.duration.isFinite, player.duration > 0 {
+                if let step = BrowserStep.make(forward: true, playback: player, binding: binding) {
                     TransportKey(label: "Forward ten seconds", symbol: "goforward.10", onPressed: onInteraction) {
-                        model.browser("seek", position: min(player.duration, player.position + 10), binding: binding)
+                        model.browser(step.command, position: step.position, binding: binding)
                     }.accessibilityIdentifier("browser-seek-forward")
                 }
             }

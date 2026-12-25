@@ -78,3 +78,33 @@ state relay. These are synthetic browser
 tests, not confirmation of the live Netflix timeline implementation.
 Re-test an arbitrary forward and backward jump while playing and paused
 in the real Edge Store app after the updated companion is installed.
+
+## Relative ten-second commands
+
+The phone previously turned its last progress snapshot into an absolute
+request. The existing nearby-playing branch admitted only targets within
+12 seconds of the actual media time. For example, a snapshot at 100 s
+when the player has reached 103.5 s requests 90 s for Back and 110 s for
+Forward: the former is unexpectedly routed to the far-seek timeline;
+the latter only moves 6.5 s. A three-second guarded sample deadline does
+not eliminate the gap.
+
+The optional compatible relative intent uses explicit fixed +/-10 s
+commands, a content-proved current route, and the live position at
+dispatch. Paused stepping waits for the selected visible public timeline
+(or reports it unavailable without a raw fallback). Absolute position
+requests are still absolute. No extra browser permissions, private
+player API, media-source transmission, or automatic fallback/retry is
+introduced. Synthetic checks exercise the clock, hidden controls,
+endpoint limits, changed routes, mixed peers and duplicate requests.
+Physical iPhone/Android and certified Edge Netflix PWA acceptance is
+still required; the source fix does not establish the cause of D7375
+or connection loss.
+
+An exact step has its own negotiated readiness generation. A second visible
+video, loss of eligibility, replacement or disconnect retires it; the ordinary
+absolute controls and legacy v1 ticket do not change merely because step
+readiness changes. A delayed reveal or acknowledgement for a retired generation
+fails without replay. On a coarse paused timeline, if the nearest legal
+pointer/range position cannot represent the intended step within the existing
+landing tolerance, the operation reports unavailable **before** dispatching.

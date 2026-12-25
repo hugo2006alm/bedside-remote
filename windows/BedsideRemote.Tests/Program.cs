@@ -129,6 +129,28 @@ Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState)).GetProperty("tab
 Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("routeId").ValueKind == JsonValueKind.Null, "Unknown route explicit null");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal))), "Routed state requires route field");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("browser.routedState", "browser.state", StringComparison.Ordinal))), "Legacy state shape unchanged");
+foreach (var command in new[] { "seekBack10", "seekForward10" })
+{
+    Check(Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command })).Action == "browser.commandFor", "Fixed guarded relative step accepted");
+    Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command, position = 10 })), "Relative step cannot take absolute position");
+    Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command, delta = 10 })), "Relative step cannot take an arbitrary delta");
+    Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command })), "Legacy action cannot carry relative intent");
+}
+var stepRouteId = Guid.NewGuid().ToString("D");
+var stepState = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "browser.stepState", activeTabId = 1, tabs = new[] {
+    new { platform = "netflix", tabId = 1, routeId, stepReady = true, stepRouteId, title = "Fixture", paused = true, position = 10, duration = 120, ended = false, capabilities = new[] { "seek" } } } });
+Check(NativeProtocol.Parse(stepState).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean(), "Negotiated step frame has exact per-tab readiness");
+var stepJson = Encoding.UTF8.GetString(stepState);
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true,", "", StringComparison.Ordinal))), "Readiness is required, not inferred");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepRouteId\":\"" + stepRouteId + "\",", "", StringComparison.Ordinal))), "Generation required even for unready peers");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + stepRouteId + "\"", "null", StringComparison.Ordinal))), "Ready state requires generation");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + stepRouteId + "\"", "\"" + routeId + "\"", StringComparison.Ordinal))), "Relative generation cannot be ordinary route");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true", "\"stepReady\":false", StringComparison.Ordinal))), "Unready state cannot retain generation");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"netflix\"", "\"youtube\"", StringComparison.Ordinal))), "Seek step must belong to Netflix");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))), "Step readiness requires current route");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"seek\"", "\"playPause\"", StringComparison.Ordinal))), "Step readiness requires seek capability");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("browser.stepState", "browser.routedState", StringComparison.Ordinal))), "Legacy routed frame cannot carry step readiness");
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true", "\"stepReady\":false", StringComparison.Ordinal).Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal).Replace("\"" + stepRouteId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean() == false, "Unconfirmed route truthfully advertises no step");
 var fixtureRoot = Path.Combine(Path.GetTempPath(), "Synthetic-CurrentUser");
 var officialShell = Path.Combine(fixtureRoot, "Programs", "Stremio", "stremio-shell-ng.exe");
 var stremioProbes = new List<string>();

@@ -67,12 +67,6 @@ class RemoteTransport(
         focus?.visibility(visible)
     }
 
-    private enum class BrowserMode {
-        UNKNOWN,
-        LEGACY,
-        GUARDED,
-    }
-
     private var browserMode = BrowserMode.UNKNOWN
     private var browserState = BrowserControlState()
     private var browserVisible = false
@@ -100,7 +94,7 @@ class RemoteTransport(
     private fun clearBrowser() {
         browserExpiry?.cancel()
         freshUntil = 0
-        publishBrowser(BrowserControlState(guarded = browserMode == BrowserMode.GUARDED))
+        publishBrowser(BrowserControlState(guarded = browserMode.targetVersion != null))
     }
 
     private fun stopBrowser() {
@@ -134,7 +128,8 @@ class RemoteTransport(
             publishBrowser(BrowserControlState(binding = binding, playback = selectedPlayback))
             return
         }
-        if (browserMode != BrowserMode.GUARDED || browserPoll != null) return
+        val version = browserMode.targetVersion ?: return
+        if (browserPoll != null) return
         val http = client ?: return
         val target = computer ?: return
         val connection = generation
@@ -143,7 +138,7 @@ class RemoteTransport(
             scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 while (true) {
                     val sampledAt = System.nanoTime()
-                    val response = readBrowserTarget(http, target)
+                    val response = readBrowserTarget(http, target, version)
                     synchronized(this@RemoteTransport) {
                         if (
                             generation != connection ||
@@ -164,7 +159,8 @@ class RemoteTransport(
                             val binding =
                                 if (
                                     old?.sessionId == response.sessionId &&
-                                        old.routeId == response.routeId
+                                        old.routeId == response.routeId &&
+                                        old.relativeSeek == response.relativeSeek
                                 )
                                     old
                                 else
@@ -172,6 +168,7 @@ class RemoteTransport(
                                         UUID.randomUUID().toString(),
                                         response.sessionId,
                                         response.routeId,
+                                        response.relativeSeek,
                                     )
                             freshUntil = sampledAt + 3_000_000_000L
                             publishBrowser(BrowserControlState(true, binding, response.playback))
@@ -206,9 +203,15 @@ class RemoteTransport(
             !selectingBrowser &&
             browserState.binding == binding &&
             selectedSession == binding.sessionId &&
-            if (browserMode == BrowserMode.GUARDED)
+            if (browserMode.targetVersion != null)
                 binding.routeId != null && System.nanoTime() < freshUntil
             else browserMode == BrowserMode.LEGACY && binding.routeId == null
+
+    private fun supportsRelativeStep(binding: BrowserBinding): Boolean =
+        browserMode == BrowserMode.GUARDED_RELATIVE &&
+            binding.relativeSeek == true &&
+            browserState.playback?.let { it.platform == "netflix" && "seek" in it.capabilities } ==
+                true
 
     @Synchronized
     fun sendBrowser(
@@ -218,7 +221,11 @@ class RemoteTransport(
         navigation: Boolean = false,
     ) {
         if (binding == null || !validBrowser(binding)) return
-        if (!navigation && command !in (browserState.playback?.capabilities ?: emptyList())) return
+        if (!navigation) {
+            if (BrowserStep.isRelative(command)) {
+                if (position != null || !supportsRelativeStep(binding)) return
+            } else if (command !in (browserState.playback?.capabilities ?: emptyList())) return
+        }
         val fields =
             mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
                 (if (navigation) "key" else "command") to
@@ -240,11 +247,15 @@ class RemoteTransport(
     private suspend fun readBrowserTarget(
         http: OkHttpClient,
         target: PairedComputer,
+        version: Int,
     ): BrowserTarget? = suspendCancellableCoroutine { continuation ->
         val call =
             http.newCall(
                 Request.Builder()
-                    .url(LocalEndpoint.baseUrl(target.host, target.port) + "/browser/target/v1")
+                    .url(
+                        LocalEndpoint.baseUrl(target.host, target.port) +
+                            "/browser/target/v$version"
+                    )
                     .header("Authorization", "Bearer ${target.token}")
                     .header("Cache-Control", "no-store")
                     .build()
@@ -265,7 +276,12 @@ class RemoteTransport(
                                 else {
                                     val source = it.body.source()
                                     if (source.request(4097)) null
-                                    else decodeBrowserTarget(it.code, source.readUtf8())
+                                    else
+                                        decodeBrowserTarget(
+                                            it.code,
+                                            source.readUtf8(),
+                                            expectedVersion = version,
+                                        )
                                 }
                             }
                         } catch (_: IOException) {
@@ -702,9 +718,7 @@ class RemoteTransport(
                                 .getOrNull() ?: return
                         synchronized(this@RemoteTransport) {
                             if (generation == current && connected) {
-                                browserMode =
-                                    if ("guardedBrowserV1" in catalog.controls) BrowserMode.GUARDED
-                                    else BrowserMode.LEGACY
+                                browserMode = BrowserMode.negotiate(catalog.controls)
                                 onCatalog?.invoke(catalog)
                                 clearBrowser()
                                 refreshBrowser()
@@ -769,11 +783,11 @@ class RemoteTransport(
         expectedDeviceId: String? = null,
         browserBinding: BrowserBinding? = null,
     ): String? {
-        // The Windows agent implements these two media commands via the
-        // selected browser, not a desktop key. New clients must use their
-        // captured browser binding and explicit absolute seek instead.
-        if (isRawBrowserRelativeSeek(action, (payload["command"] as? JsonPrimitive)?.content))
-            return null
+        // A Windows media alias has no browser binding; it cannot provide an exact step.
+        val requested = (payload["command"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (isRawBrowserRelativeSeek(action, requested)) return null
+        val relative = BrowserStep.isRelative(requested)
+        if (relative && action != "browser.commandFor") return null
         if (
             action in
                 setOf(
@@ -788,17 +802,21 @@ class RemoteTransport(
             if (route != null) {
                 if (
                     !action.endsWith("For") ||
-                        payload["routeId"]?.jsonPrimitive?.content != route ||
-                        payload["sessionId"]?.jsonPrimitive?.content != browserBinding.sessionId
+                        payload["routeId"] != JsonPrimitive(route) ||
+                        payload["sessionId"] != JsonPrimitive(browserBinding.sessionId)
                 )
                     return null
             } else if (action.endsWith("For")) return null
-            if (
-                action.startsWith("browser.command") &&
-                    payload["command"]?.jsonPrimitive?.content !in
-                        (browserState.playback?.capabilities ?: emptyList())
-            )
-                return null
+            if (action.startsWith("browser.command")) {
+                if (relative) {
+                    if (
+                        !supportsRelativeStep(browserBinding) ||
+                            payload.keys != setOf("sessionId", "routeId", "command")
+                    )
+                        return null
+                } else if (requested !in (browserState.playback?.capabilities ?: emptyList()))
+                    return null
+            }
             if (
                 action.startsWith("browser.navigate") &&
                     payload["key"]?.jsonPrimitive?.content !in

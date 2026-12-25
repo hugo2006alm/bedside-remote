@@ -23,6 +23,58 @@ final class BrowserTargetTests: XCTestCase {
         XCTAssertThrowsError(try BrowserTarget.decode(Data("{\"version\":1}".utf8)))
     }
 
+    func testRelativeTargetIsOptInStrictAndNetflixOnly() throws {
+        let v1 = String(decoding: body(route: route), as: UTF8.self)
+        let v2 = v1.replacingOccurrences(of: #""version":1,"#, with: #""version":2,"#)
+            .replacingOccurrences(of: #","playback":"#, with: #","relativeSeek":true,"playback":"#)
+        let versionTwo = Data(v2.utf8)
+        XCTAssertThrowsError(try BrowserTarget.decode(versionTwo))
+        XCTAssertThrowsError(try BrowserTarget.decode(Data(v1.utf8), expectedVersion: 2))
+        XCTAssertTrue(try XCTUnwrap(BrowserTarget.decode(versionTwo, expectedVersion: 2)).relativeSeek == true)
+        XCTAssertNil(try BrowserTarget.decode(Data(#"{"version":2,"target":null}"#.utf8), expectedVersion: 2))
+        for malformed in [
+            v2.replacingOccurrences(of: #","relativeSeek":true"#, with: ""),
+            v2.replacingOccurrences(of: #""relativeSeek":true"#, with: #""relativeSeek":null"#),
+            v2.replacingOccurrences(of: #""relativeSeek":true"#, with: #""relativeSeek":"true""#),
+            v2.replacingOccurrences(of: #""relativeSeek":true"#, with: #""relativeSeek":1"#),
+            v2.replacingOccurrences(of: #""netflix""#, with: #""youtube""#),
+            v2.replacingOccurrences(of: #""seek""#, with: #""playPause""#),
+        ] {
+            XCTAssertThrowsError(try BrowserTarget.decode(Data(malformed.utf8), expectedVersion: 2))
+        }
+        let unsupported = v2.replacingOccurrences(of: #""relativeSeek":true"#, with: #""relativeSeek":false"#)
+        XCTAssertEqual(try BrowserTarget.decode(Data(unsupported.utf8), expectedVersion: 2)?.relativeSeek, false)
+        XCTAssertNil(try BrowserTarget.decode(Data(v1.utf8))?.relativeSeek)
+    }
+
+    func testNetflixStepUsesTheCapturedOfferWithoutAbsoluteFallback() throws {
+        let player = try XCTUnwrap(BrowserTarget.decode(body(route: route))).playback
+        let legacy = BrowserBinding(revision: UUID(), sessionId: "peer:1", routeId: route)
+        let ready = BrowserBinding(revision: UUID(), sessionId: "peer:1", routeId: route, relativeSeek: true)
+        let unsupported = BrowserBinding(revision: UUID(), sessionId: "peer:1", routeId: route, relativeSeek: false)
+        let back = try XCTUnwrap(BrowserStep.make(forward: false, playback: player, binding: ready))
+        XCTAssertEqual(back.command, "seekBack10")
+        XCTAssertNil(back.position)
+        let forward = try XCTUnwrap(BrowserStep.make(forward: true, playback: player, binding: ready))
+        XCTAssertEqual(forward.command, "seekForward10")
+        XCTAssertNil(forward.position)
+        XCTAssertNil(BrowserStep.make(forward: true, playback: player, binding: unsupported))
+        XCTAssertEqual(BrowserStep.make(forward: false, playback: player, binding: legacy)?.command, "seek")
+        XCTAssertEqual(BrowserStep.make(forward: false, playback: player, binding: legacy)?.position, 0)
+        XCTAssertEqual(BrowserStep.make(forward: true, playback: player, binding: legacy)?.position, 2)
+        XCTAssertFalse(ready.admits(current: unsupported, selectedSession: "peer:1", guarded: true, fresh: true, visibleAndConnected: true))
+        let youtube = Snapshot.Playback(platform: "youtube", title: "Video", paused: false,
+                                       position: 15, duration: 100, capabilities: ["seek"], error: nil)
+        XCTAssertEqual(BrowserStep.make(forward: true, playback: youtube, binding: unsupported)?.position, 25)
+    }
+
+    func testRouteModeNeverDowngradesAnIncompleteRelativeOffer() {
+        XCTAssertEqual(BrowserMode.negotiate(["guardedBrowserV1", "relativeSeekV1"]).targetVersion, 2)
+        XCTAssertEqual(BrowserMode.negotiate(["guardedBrowserV1"]).targetVersion, 1)
+        XCTAssertEqual(BrowserMode.negotiate(["relativeSeekV1"]), .unknown)
+        XCTAssertEqual(BrowserMode.negotiate(["unrelated"]), .legacy)
+    }
+
     func testCatalogNegotiationAndQueueAdmission() throws {
         let valid = #"{"version":1,"controls":["guardedBrowserV1"],"apps":[]}"#
         XCTAssertEqual(try Catalog.decode(Data(valid.utf8)).controls, ["guardedBrowserV1"])
