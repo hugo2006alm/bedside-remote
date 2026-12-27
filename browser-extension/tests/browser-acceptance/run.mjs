@@ -1,0 +1,225 @@
+// Real-browser adapter acceptance. Test driver + isolated browser profiles only.
+import { build } from 'esbuild';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, relative, sep } from 'node:path';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+
+const base = dirname(fileURLToPath(import.meta.url));
+const root = resolve(base, '../..');
+const engines = {
+  edge: {
+    driver: process.env.BEDSIDE_EDGE_DRIVER,
+    caps: {
+      browserName: 'MicrosoftEdge',
+      'ms:edgeOptions': {
+        ...(process.env.BEDSIDE_EDGE_BIN ? {binary: process.env.BEDSIDE_EDGE_BIN} : {}),
+        args: ['--headless=new', '--window-size=1280,900', '--no-first-run', '--disable-background-networking']
+      }
+    }
+  },
+  zen: {
+    driver: process.env.BEDSIDE_GECKO_DRIVER,
+    caps: {
+      browserName: 'firefox',
+      'moz:firefoxOptions': {binary: process.env.BEDSIDE_ZEN_BIN, args: ['-headless', '-wait-for-browser', '-width', '1280', '-height', '900']}
+    }
+  }
+};
+const chosen = process.argv[2] ? [process.argv[2]] : ['edge', 'zen'];
+assert.ok(process.argv.length <= 3 && chosen.every(browser => browser === 'edge' || browser === 'zen'), 'Expected edge or zen');
+const read = (file) => readFile(join(root, file), 'utf8');
+const fixture = {youtube: await read('tests/fixtures/youtube.html'), netflix: await read('tests/fixtures/netflix.html')};
+const bundle = await build({ absWorkingDir: root, write: false, bundle: true, globalName: 'BedsideUnderTest',
+  format: 'iife', stdin: { resolveDir: root, contents: "export {YoutubeAdapter} from './src/adapters/youtube'; export {NetflixAdapter} from './src/adapters/netflix';" } });
+const browserCode = bundle.outputFiles[0].text;
+const scratchRoot = resolve(tmpdir());
+const profiles = await mkdtemp(join(scratchRoot, 'bedside-browser-acceptance-'));
+engines.edge.caps['ms:edgeOptions'].args.push('--user-data-dir=' + join(profiles, 'edge'));
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const bind = (server) => new Promise((ok, reject) => {
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', () => ok(server.address().port));
+});
+const media = await readFile(join(base,'fixture.webm'));
+const bootstrap = [
+  "const video = document.querySelector('video'); video.muted = true; video.src = '/fixture.webm'; video.preload = 'auto';",
+  "document.querySelector('.ytp-subtitles-button')?.addEventListener('click', e => e.target.setAttribute('aria-pressed', e.target.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'));",
+  "document.querySelector('[data-uia=player-skip-intro]')?.addEventListener('click', () => {if(!document.querySelector('[data-uia=player-skip-intro]').hasAttribute('data-fixture-noop'))video.currentTime = 3;});",
+  "document.querySelector('[data-uia=control-next]')?.addEventListener('click', () => history.pushState({}, '', '/watch/2'));",
+  "const audio = document.querySelector('[data-uia=control-audio-subtitle]'); if(audio){ audio.removeAttribute('aria-expanded'); audio.setAttribute('aria-controls','unused audio-menu'); audio.addEventListener('click', () => {const existing = document.getElementById('audio-menu'); if(existing){ if(audio.hasAttribute('data-fixture-ambiguous')){const extra=document.createElement('div'); extra.id='second-menu'; extra.setAttribute('role','listbox'); extra.textContent='Other menu'; document.body.append(extra); return;} existing.remove(); return; } const menu=document.createElement('div'); menu.id='audio-menu'; menu.setAttribute('role','listbox'); menu.textContent='Audio options'; document.body.append(menu); }); }"
+].join('\n');
+
+async function eventually(fn, description, ms=8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const value = await fn();
+    if (value) return value;
+    await delay(100);
+  }
+  throw new Error(description + ' timed out');
+}
+
+async function wd(browser, port, origin) {
+  const engine = engines[browser];
+  assert.ok(engine?.driver && (browser !== 'zen' || process.env.BEDSIDE_ZEN_BIN), 'Missing WebDriver or Zen executable path');
+  const log = [];
+  const child = spawn(engine.driver, browser === 'edge' ? ['--port=' + port] : ['--port', String(port)], {windowsHide: true});
+  child.stderr.on('data', chunk => log.push(String(chunk))); child.stdout.on('data', chunk => log.push(String(chunk)));
+  child.on('error', err => log.push(err.message));
+  let id;
+  async function request(path, data, method) {
+    const response = await fetch('http://127.0.0.1:' + port + path, {
+      method: method ?? (data ? 'POST' : 'GET'),
+      ...(data ? {headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)} : {}),
+      signal: AbortSignal.timeout(35000)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.value?.message ?? String(response.status));
+    return result.value;
+  }
+  try {
+    await eventually(() => request('/status').then(() => true).catch(() => false), 'WebDriver startup');
+    const session = await request('/session', {capabilities: {alwaysMatch: engine.caps}});
+    id = session.sessionId;
+    const run = (path, data) => request('/session/' + id + path, data);
+    await run('/timeouts', {pageLoad:20000, script:10000});
+    const js = (script, args=[]) => run('/execute/sync', {script,args});
+    const call = (method, args=[]) => run('/execute/async', {
+      script: "const callback=arguments[arguments.length-1]; Promise.resolve().then(()=>window.adapter[arguments[0]](...arguments[1])).then(value=>callback({value:value??null}), error=>callback({error:error.message}));",
+      args: [method,args]
+    }).then(reply => {
+      if (reply.error) throw new Error(reply.error);
+      return reply.value;
+    });
+    // Production route admission is exercised against an explicit synthetic
+    // canonical URL. The actual document and all media/network requests stay
+    // on loopback; no public host mapping, extension install or user profile.
+    const installAdapter = (name, site) => js(browserCode + "\n" + [
+      "const fixtureOrigin = arguments[1] === 'youtube' ? 'https://www.youtube.com' : 'https://www.netflix.com';",
+      "const fixtureDocument = new Proxy(document, {get(target,key){",
+      " if(key === 'location') return new URL(location.pathname + location.search + location.hash, fixtureOrigin);",
+      " const value=Reflect.get(target,key,target); return typeof value === 'function' ? value.bind(target) : value;",
+      "}});",
+      "window.adapter = new BedsideUnderTest[arguments[0]](fixtureDocument);"
+    ].join("\n"), [name,site]);
+    for (const [site, adapter, route] of [['youtube','YoutubeAdapter','/watch?v=jNQXAC9IVRw'],['netflix','NetflixAdapter','/watch/1']]) {
+      await run('/url', {url: origin + '/' + site});
+      // Fixture paths emulate the real site's route, without mapping any public domain to localhost.
+      await js('history.replaceState({}, "", arguments[0]);', [route]);
+      await installAdapter(adapter, site);
+      const state = () => call('state', [false]);
+      const execute = (command, position) => call('execute', position === undefined ? [command] : [command,position]);
+      const initial = await eventually(async() => {
+        const value = await state();
+        return value.capabilities.includes('seek') && value;
+      }, site + ' fixture seekable media');
+      assert.equal(initial.title, site === 'youtube' ? 'A quiet room' : 'Evening episode');
+      assert.equal(initial.paused, true);
+      await execute('playPause');
+      assert.equal((await state()).paused, false);
+      await execute('playPause');
+      assert.equal((await state()).paused, true);
+      await execute('seek', 1);
+      assert.ok(Math.abs((await state()).position - 1) < 0.1);
+      if (site === 'youtube') {
+        await call('ensurePlaying', ['jNQXAC9IVRw']);
+        assert.equal((await state()).paused, false);
+        await call('ensurePlaying', ['jNQXAC9IVRw']);
+        assert.equal((await state()).paused, false, 'already-playing queue intent never pauses');
+        await execute('playPause');
+        await execute('subtitles');
+        assert.equal(await js("return document.querySelector('.ytp-subtitles-button').getAttribute('aria-pressed');"),'true');
+        await execute('subtitles');
+        assert.equal(await js("return document.querySelector('.ytp-subtitles-button').getAttribute('aria-pressed');"),'false');
+        await js("document.querySelector('.ytp-subtitles-button').removeAttribute('aria-pressed');");
+        assert.ok(!(await state()).capabilities.includes('subtitles'));
+        await js("document.querySelector('#movie_player').classList.add('ad-showing');");
+        assert.ok(!(await state()).capabilities.includes('playPause'));
+        await js("const owner=document.querySelector('#movie_player'); owner.classList.remove('ad-showing'); owner.setAttribute('video-id','jNQXAC9IVRw');");
+        assert.ok((await state()).capabilities.includes('playPause'));
+        await js("const video=document.querySelector('video'); video.src='/fixture.webm?replacement=1'; video.load();");
+        await eventually(() => js("const video=document.querySelector('video'); return video.readyState>0 && video.currentSrc.includes('?replacement=1');"), 'replacement media ready');
+        assert.ok(!(await state()).capabilities.includes('playPause'), 'early ready source is quarantined');
+        await js("history.replaceState({}, '', '/watch?v=abcdefghijk'); document.querySelector('#movie_player').removeAttribute('video-id');");
+        assert.ok(!(await state()).capabilities.includes('playPause'), 'no rebind without matching public evidence');
+        await js("document.querySelector('#movie_player').setAttribute('video-id','abcdefghijk');");
+        assert.ok((await state()).capabilities.includes('playPause'), 'matching route can reacquire ready replacement');
+        await assert.rejects(call('ensurePlaying', ['jNQXAC9IVRw']), /not available/);
+      } else {
+        // A no-op click during real HTML5 progress is not a successful skip.
+        await execute('seek', 0);
+        await execute('playPause');
+        await js("document.querySelector('[data-uia=player-skip-intro]').setAttribute('data-fixture-noop','');");
+        await assert.rejects(execute('skipIntro'), /did not confirm/);
+        assert.equal((await state()).paused, false);
+        await execute('playPause');
+        await execute('seek', 0);
+        await js("document.querySelector('[data-uia=player-skip-intro]').removeAttribute('data-fixture-noop');");
+        await execute('skipIntro');
+        assert.ok((await state()).position >= 2.9);
+        assert.ok(!(await state()).capabilities.includes('skipRecap'));
+        await execute('audio');
+        assert.equal(await js("return !!document.getElementById('audio-menu');"),true);
+        await execute('subtitles');
+        assert.equal(await js("return !!document.getElementById('audio-menu');"),false);
+        await execute('audio');
+        await js("const button=document.querySelector('[data-uia=control-audio-subtitle]'); button.setAttribute('aria-controls','unused audio-menu second-menu'); button.setAttribute('data-fixture-ambiguous','');");
+        await assert.rejects(execute('subtitles'), /ambiguous/);
+        assert.equal(await js("return !!document.getElementById('audio-menu') && !!document.getElementById('second-menu');"), true, 'ambiguity is not confirmed closure');
+        await js("document.getElementById('audio-menu').remove(); document.getElementById('second-menu').remove();");
+        await execute('nextEpisode');
+        assert.equal(await js('return location.pathname;'),'/watch/2');
+        await js("history.replaceState({}, '', '/browse');");
+        assert.ok(!(await state()).capabilities.includes('playPause'));
+      }
+      console.log(JSON.stringify({browser, version:session.capabilities.browserVersion, site, test:'fixture-real-browser-adapter', status:'pass'}));
+    }
+
+  } catch (error) {
+    console.error(log.join('').slice(-2000));
+    throw error;
+  } finally {
+    if (id) await request('/session/' + id, undefined, 'DELETE').catch(() => {});
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await Promise.race([exited, delay(5000)]).catch(() => {});
+    }
+  }
+}
+
+const server = createServer((req,res) => {
+  const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+  if (path === '/fixture.webm') {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+    const start = Number(range?.[1] ?? 0), end = Math.min(Number(range?.[2] || media.length-1), media.length-1);
+    if (start > end) { res.writeHead(416, {'Content-Range': 'bytes */' + media.length}); res.end(); return; }
+    res.writeHead(range ? 206 : 200, {'Content-Type':'video/webm','Accept-Ranges':'bytes','Content-Length': end-start+1, ...(range?{'Content-Range': 'bytes '+start+'-'+end+'/'+media.length}:{})});
+    res.end(media.subarray(start,end+1));
+  } else {
+    const site = path.slice(1);
+    const html = Object.hasOwn(fixture,site) ? fixture[site] : null;
+    if (!html) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, {'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; media-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"});
+    res.end(html.replace('</body>','<script>'+bootstrap+'</script></body>'));
+  }
+});
+try {
+  const http = await bind(server);
+  for (const browser of chosen) {
+    const reserve = createServer();
+    const port = await bind(reserve);
+    await new Promise(ok => reserve.close(ok));
+    await wd(browser,port,'http://127.0.0.1:'+http);
+  }
+} finally {
+  server.close();
+  const scratch = relative(scratchRoot, resolve(profiles));
+  assert.ok(scratch.startsWith('bedside-browser-acceptance-') && !scratch.includes(sep), 'Unexpected scratch profile path');
+  await rm(profiles,{recursive:true,force:true,maxRetries:3}).catch(() => {});
+}
