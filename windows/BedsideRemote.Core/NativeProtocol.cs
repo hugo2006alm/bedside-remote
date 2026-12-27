@@ -10,14 +10,15 @@ public static class NativeProtocol
         var root = document.RootElement;
         if (root.GetProperty("version").GetInt32() != 1) throw new FormatException("Unsupported native protocol.");
         var type = Protocol.Text(root, "type");
-        if (type == "browser.result")
+        if (type is "browser.result" or "browser.guardedResult")
         {
-            Protocol.Fields(root, "version", "type", "id", "ok", "error");
+            if (type == "browser.guardedResult") { Protocol.Fields(root, "version", "type", "id", "routeId", "ok", "error"); Protocol.RouteId(root, "routeId"); }
+            else Protocol.Fields(root, "version", "type", "id", "ok", "error");
             if (!Guid.TryParse(Protocol.Text(root, "id"), out _)) throw new FormatException("Invalid result ID.");
             root.GetProperty("ok").GetBoolean();
             if (root.TryGetProperty("error", out _)) Protocol.Text(root, "error", 1024);
         }
-        else if (type == "browser.state")
+        else if (type is "browser.state" or "browser.routedState")
         {
             Protocol.Fields(root, "version", "type", "activeTabId", "tabs");
             if (root.TryGetProperty("activeTabId", out _)) Protocol.Integer(root, "activeTabId", 0, int.MaxValue);
@@ -26,7 +27,13 @@ public static class NativeProtocol
             var ids = new HashSet<int>();
             foreach (var tab in tabs.EnumerateArray())
             {
-                Protocol.Fields(tab, "platform", "tabId", "videoId", "title", "channel", "thumbnail", "paused", "position", "duration", "ended", "capabilities", "error");
+                string[] fields = ["platform", "tabId", "videoId", "title", "channel", "thumbnail", "paused", "position", "duration", "ended", "capabilities", "error"];
+                if (type == "browser.routedState")
+                {
+                    Protocol.Fields(tab, [.. fields, "routeId"]);
+                    if (tab.GetProperty("routeId").ValueKind != JsonValueKind.Null) Protocol.RouteId(tab, "routeId");
+                }
+                else Protocol.Fields(tab, fields);
                 Protocol.OneOf(Protocol.Text(tab, "platform"), ["youtube", "netflix"]);
                 if (!ids.Add(Protocol.Integer(tab, "tabId", 0, int.MaxValue))) throw new FormatException("Duplicate tab.");
                 var title = tab.GetProperty("title");

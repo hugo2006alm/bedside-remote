@@ -1,0 +1,69 @@
+import Foundation
+import XCTest
+@testable import BedsideRemote
+
+final class BrowserTargetTests: XCTestCase {
+    let route = "12345678-1234-1234-1234-123456789abc"
+    func body(route: String, extra: String = "") -> Data {
+        Data("""
+        {"version":1,"target":{"sessionId":"peer:1","routeId":"\(route)","playback":{"platform":"netflix","tabId":1,"title":"Episode","paused":true,"position":1,"duration":2,"ended":false,"capabilities":["seek"]}}\(extra)}
+        """.utf8)
+    }
+
+    func testBoundedCoherentEnvelopeAndOpaqueRoute() throws {
+        let result = try XCTUnwrap(BrowserTarget.decode(body(route: route)))
+        XCTAssertEqual(result.routeId, route)
+        XCTAssertEqual(result.sessionId, "peer:1")
+        XCTAssertEqual(result.playback.capabilities, ["seek"])
+        XCTAssertNil(try BrowserTarget.decode(Data("{\"version\":1,\"target\":null}".utf8)))
+        XCTAssertThrowsError(try BrowserTarget.decode(body(route: route.uppercased())))
+        XCTAssertThrowsError(try BrowserTarget.decode(body(route: "00000000-0000-0000-0000-000000000000")))
+        XCTAssertThrowsError(try BrowserTarget.decode(body(route: route, extra: ",\"extra\":true")))
+        XCTAssertThrowsError(try BrowserTarget.decode(body(route: route) + Data(repeating: 32, count: 4096)))
+        XCTAssertThrowsError(try BrowserTarget.decode(Data("{\"version\":1}".utf8)))
+    }
+
+    func testCatalogNegotiationAndQueueAdmission() throws {
+        let valid = #"{"version":1,"controls":["guardedBrowserV1"],"apps":[]}"#
+        XCTAssertEqual(try Catalog.decode(Data(valid.utf8)).controls, ["guardedBrowserV1"])
+        XCTAssertEqual(try Catalog.decode(Data(valid.replacingOccurrences(of: "guardedBrowserV1", with: "futureControl").utf8)).controls, ["futureControl"])
+        XCTAssertThrowsError(try Catalog.decode(Data(valid.replacingOccurrences(of: #""guardedBrowserV1""#, with: "true").utf8)))
+        XCTAssertThrowsError(try Catalog.decode(Data(valid.replacingOccurrences(of: #""guardedBrowserV1""#, with: #""guardedBrowserV1","guardedBrowserV1""#).utf8)))
+        XCTAssertThrowsError(try Catalog.decode(Data(valid.replacingOccurrences(of: "[]", with: #"[{"appId":"youtube","name":"YouTube","kind":"invalid"}]"#).utf8)))
+        XCTAssertThrowsError(try Catalog.decode(Data(valid.utf8) + Data(repeating: 32, count: 65536)))
+        XCTAssertFalse(BrowserWireAdmission.allowsDispatch("browser.select", pending: false))
+        XCTAssertFalse(BrowserWireAdmission.allowsDispatch("browser.commandFor", pending: false))
+        XCTAssertTrue(BrowserWireAdmission.allowsDispatch("browser.commandFor", pending: true))
+        XCTAssertTrue(BrowserWireAdmission.allowsDispatch("input.pointer", pending: false))
+        XCTAssertTrue(BrowserWireAdmission.rejectsRawRelativeSeek("media.command", command: "seekForward"))
+        XCTAssertTrue(BrowserWireAdmission.rejectsRawRelativeSeek("media.command", command: "seekBackward"))
+        XCTAssertFalse(BrowserWireAdmission.rejectsRawRelativeSeek("media.command", command: "playPause"))
+    }
+
+    func testTargetMustMatchSelectedSocketPlayback() throws {
+        let target = try XCTUnwrap(BrowserTarget.decode(body(route: route)))
+        XCTAssertTrue(target.matches(selectedSession: "peer:1", selectedPlayback: target.playback))
+        XCTAssertFalse(target.matches(selectedSession: "peer:2", selectedPlayback: target.playback))
+        var changed = target.playback
+        changed.tabId = 2
+        XCTAssertFalse(target.matches(selectedSession: "peer:1", selectedPlayback: changed))
+        XCTAssertFalse(target.matches(selectedSession: "peer:1", selectedPlayback: nil))
+        let duplicate = String(decoding: body(route: route), as: UTF8.self).replacingOccurrences(of: #""seek""#, with: #""seek","seek""#)
+        XCTAssertThrowsError(try BrowserTarget.decode(Data(duplicate.utf8)))
+    }
+
+    func testRenderTicketRevokesEvenIfRouteReturns() {
+        let a = BrowserBinding(revision: UUID(), sessionId: "peer:1", routeId: route)
+        let replacement = BrowserBinding(revision: UUID(), sessionId: "peer:1", routeId: route)
+        XCTAssertNotEqual(a, replacement)
+        XCTAssertTrue(a.admits(current: a, selectedSession: "peer:1", guarded: true, fresh: true, visibleAndConnected: true))
+        XCTAssertFalse(a.admits(current: replacement, selectedSession: "peer:1", guarded: true, fresh: true, visibleAndConnected: true))
+        XCTAssertFalse(a.admits(current: a, selectedSession: "peer:2", guarded: true, fresh: true, visibleAndConnected: true))
+        XCTAssertFalse(a.admits(current: a, selectedSession: "peer:1", guarded: true, fresh: false, visibleAndConnected: true))
+        XCTAssertFalse(a.admits(current: a, selectedSession: "peer:1", guarded: true, fresh: true, visibleAndConnected: false))
+        XCTAssertFalse(a.admits(current: a, selectedSession: "peer:1", guarded: false, fresh: true, visibleAndConnected: true))
+        let legacy = BrowserBinding(revision: UUID(), sessionId: "peer:1", routeId: nil)
+        XCTAssertFalse(legacy.admits(current: legacy, selectedSession: "peer:1", guarded: true, fresh: true, visibleAndConnected: true))
+        XCTAssertTrue(legacy.admits(current: legacy, selectedSession: "peer:1", guarded: false, fresh: false, visibleAndConnected: true))
+    }
+}

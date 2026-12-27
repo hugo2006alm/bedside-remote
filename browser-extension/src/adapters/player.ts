@@ -3,7 +3,7 @@ import type { Command, PlayerState } from '../protocol';
 export interface Adapter {
   state(ended: boolean, error?: string): PlayerState;
   video(): HTMLVideoElement | null;
-  execute(command: Command, position?: number): Promise<void>;
+  execute(command: Command, position?: number, guard?: () => void): Promise<void>;
 }
 export interface Selectors {
   title: string;
@@ -61,21 +61,24 @@ export abstract class DomAdapter implements Adapter {
       ...((error || video?.error) ? { error: error ?? `Media playback error (${video?.error?.code}).` } : {})
     };
   }
-  async execute(command: Command, position?: number): Promise<void> {
+  async execute(command: Command, position?: number, guard: () => void = () => {}): Promise<void> {
+    guard();
     const video = this.video();
     if (command === 'fullscreen') {
-      if (this.doc.fullscreenElement) await this.doc.exitFullscreen();
+      if (this.doc.fullscreenElement) { guard(); await this.doc.exitFullscreen(); }
       else throw new Error('Fullscreen requires a click in the browser player. Use the universal remote keyboard fallback.');
       return;
     }
     if (!this.state(false).capabilities.includes(command)) throw new Error('This player action is currently unavailable.');
     if (command === 'playPause' && video) {
       if (video.paused) {
+        guard();
         try { await video.play(); }
         catch { throw new Error('Playback was blocked. Allow autoplay or press Play in the browser first.'); }
+        guard();
         if (video.paused) throw new Error('The player did not start playback.');
       } else {
-        video.pause();
+        guard(); video.pause();
         if (!video.paused) throw new Error('The player did not pause.');
       }
       return;
@@ -87,7 +90,7 @@ export abstract class DomAdapter implements Adapter {
         if (position >= video.seekable.start(index) && position <= video.seekable.end(index)) seekable = true;
       }
       if (!seekable) throw new Error('Seek position is outside the available media range.');
-      video.currentTime = position;
+      guard(); video.currentTime = position;
       return;
     }
     const button = this.button(command);
@@ -96,8 +99,9 @@ export abstract class DomAdapter implements Adapter {
     const beforePath = this.doc.location.pathname;
     const beforeVideo = video?.currentSrc;
     const expanded = button.getAttribute('aria-expanded');
-    button.click();
+    guard(); button.click();
     if (await confirmed(() => {
+      if (command !== 'nextEpisode') guard();
       const current = this.video();
       if (command === 'skipIntro' || command === 'skipRecap') {
         return !!video && Math.abs(video.currentTime - beforePosition) > 1;

@@ -12,12 +12,117 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class RemoteAccessibilityTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun scrollPreferenceUsesSettingsAndSurvivesAStoreReload() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "test-scroll-" + java.util.UUID.randomUUID()
+        val isolated =
+            object : android.content.ContextWrapper(ctx) {
+                override fun getSharedPreferences(key: String, mode: Int) =
+                    ctx.getSharedPreferences(name, mode)
+            }
+        try {
+            val store = SecureStore(isolated)
+            val inverted = mutableStateOf(store.invertVerticalScroll)
+            assertEquals(false, inverted.value)
+            compose.setContent {
+                BedsideTheme {
+                    RemoteContent(
+                        AppState(invertVerticalScroll = inverted.value),
+                        RemoteActions(
+                            invertVerticalScroll = {
+                                store.invertVerticalScroll = it
+                                inverted.value = it
+                            }
+                        ),
+                    )
+                }
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            val toggle = compose.onNodeWithContentDescription("Invert vertical scroll")
+            toggle.performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle {
+                // Commit waits for the earlier asynchronous apply, then read the
+                // actual isolated XML (a second SharedPreferences object is cached).
+                check(ctx.getSharedPreferences(name, 0).edit().commit())
+                val xml = File(ctx.applicationInfo.dataDir, "shared_prefs/$name.xml")
+                val root =
+                    javax.xml.parsers.DocumentBuilderFactory.newInstance()
+                        .newDocumentBuilder()
+                        .parse(xml)
+                        .documentElement
+                val values = root.getElementsByTagName("boolean")
+                val pref =
+                    (0 until values.length)
+                        .map { values.item(it) as org.w3c.dom.Element }
+                        .single { it.getAttribute("name") == "invertVerticalScroll" }
+                assertEquals("true", pref.getAttribute("value"))
+                assertEquals(true, SecureStore(isolated).invertVerticalScroll)
+            }
+        } finally {
+            ctx.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
+    fun ambientPreferencePersistsAndDoesNotSendCommands() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = ctx.getSharedPreferences("bedside-presentation-v1", 0)
+        val old = prefs.all["ambientAnimation"] as? Boolean
+        prefs.edit().remove("ambientAnimation").commit()
+        val instance = androidx.compose.runtime.mutableIntStateOf(0)
+        var sends = 0
+        try {
+            compose.setContent {
+                androidx.compose.runtime.key(instance.intValue) {
+                    BedsideTheme {
+                        RemoteContent(
+                            AppState(reducedMotion = true),
+                            RemoteActions(
+                                media = { sends++ },
+                                browser = { _, _, _ -> sends++ },
+                                pointer = { _, _ -> sends++ },
+                            ),
+                        )
+                    }
+                }
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            compose
+                .onNodeWithContentDescription("Ambient reflection")
+                .performScrollTo()
+                .assertIsOn()
+                .performClick()
+                .assertIsOff()
+            compose.runOnIdle {
+                check(prefs.edit().commit())
+                assertEquals(false, prefs.getBoolean("ambientAnimation", true))
+                instance.intValue++
+            }
+            compose.onNodeWithContentDescription("More controls").performClick()
+            compose.onNodeWithText("Settings").performClick()
+            compose
+                .onNodeWithContentDescription("Ambient reflection")
+                .performScrollTo()
+                .assertIsOff()
+            compose.runOnIdle { assertEquals(0, sends) }
+        } finally {
+            val edit = prefs.edit()
+            if (old == null) edit.remove("ambientAnimation")
+            else edit.putBoolean("ambientAnimation", old)
+            edit.commit()
+        }
+    }
 
     @Test
     fun multipleAvailableComputersRequireAnExplicitChoice() {
@@ -51,7 +156,7 @@ class RemoteAccessibilityTest {
         compose
             .onNodeWithContentDescription("Computer trackpad", substring = true)
             .assertIsDisplayed()
-        compose.onNodeWithContentDescription("Open keyboard").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Type on computer").assertIsDisplayed()
         compose.onNodeWithContentDescription("Move up").assertDoesNotExist()
         compose.onNodeWithText("Touch").assertDoesNotExist()
     }
@@ -95,22 +200,50 @@ class RemoteAccessibilityTest {
                     light.value = lightMode
                     current.value =
                         base.copy(
+                            reducedMotion = true,
                             remote =
                                 RemoteState(
                                     extensionConnected = playback != null,
+                                    activeSessionId = playback?.let { "browser:1" },
+                                    sessions =
+                                        playback?.let {
+                                            listOf(
+                                                BrowserSession(
+                                                    "browser:1",
+                                                    1,
+                                                    it.platform,
+                                                    it.title,
+                                                )
+                                            )
+                                        } ?: emptyList(),
                                     playback = playback,
-                                )
+                                ),
+                            browserControl =
+                                BrowserControlState(
+                                    guarded = true,
+                                    binding =
+                                        playback?.let {
+                                            BrowserBinding(
+                                                "fixture-$name",
+                                                "browser:1",
+                                                "fixture-route",
+                                            )
+                                        },
+                                    playback = playback,
+                                ),
                         )
                 }
                 compose
                     .onNodeWithContentDescription("Computer trackpad", substring = true)
                     .assertIsDisplayed()
                 if (playback != null) {
+                    compose.onNodeWithContentDescription("Pause browser").assertDoesNotExist()
+                    compose.onNodeWithContentDescription("Open media apps").performClick()
+                    compose.onNodeWithText("Browser playback").performClick()
                     compose.onNodeWithContentDescription("Pause browser").assertIsDisplayed()
-                    compose.onNodeWithContentDescription("Toggle fullscreen").assertIsDisplayed()
+                    compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
                 }
-                if (playback == netflixActions)
-                    compose.onNodeWithText("Skip intro").assertIsDisplayed()
+                if (playback == netflixActions) compose.onNodeWithText("Skip intro").assertExists()
                 if (output != null) {
                     val theme = if (lightMode) "light" else "dark"
                     val directory = File(output).apply { mkdirs() }
@@ -119,6 +252,8 @@ class RemoteAccessibilityTest {
                         screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
                     }
                 }
+                if (playback != null)
+                    compose.onNodeWithContentDescription("Computer mouse").performClick()
             }
         }
     }
@@ -168,12 +303,20 @@ class RemoteAccessibilityTest {
 
     @Test
     fun keyboardKeepsRejectedDraftAndClearsOnlyAfterAcceptedAcknowledgement() {
-        val state = mutableStateOf(AppState(status = ConnectionStatus.CONNECTED))
+        val state =
+            mutableStateOf(AppState(status = ConnectionStatus.CONNECTED, selectedId = "desk"))
+        var attempts = 0
         compose.setContent {
             BedsideTheme {
                 KeyboardDialog(
                     state.value,
-                    RemoteActions(text = { state.value = state.value.copy(textPending = true) }),
+                    RemoteActions(
+                        textForComputer = { target, _ ->
+                            assertEquals("desk", target)
+                            state.value = state.value.copy(textPending = true)
+                            "command-${++attempts}"
+                        }
+                    ),
                     {},
                 )
             }
@@ -183,7 +326,12 @@ class RemoteAccessibilityTest {
         compose.onNodeWithText("Text to send").assertTextContains("Keep café 😀")
         compose.runOnIdle { state.value = state.value.copy(textPending = false, error = "Busy") }
         compose.onNodeWithText("Text to send").assertTextContains("Keep café 😀")
-        compose.runOnIdle { state.value = state.value.copy(textAccepted = 1) }
+        compose.onNodeWithText("Send text").performClick()
+        compose.runOnIdle { state.value = state.value.copy(acceptedTextId = "command-1") }
+        compose.onNodeWithText("Text to send").assertTextContains("Keep café 😀")
+        compose.runOnIdle {
+            state.value = state.value.copy(textPending = false, acceptedTextId = "command-2")
+        }
         compose
             .onNodeWithText("Text to send")
             .assert(
@@ -192,6 +340,47 @@ class RemoteAccessibilityTest {
                     androidx.compose.ui.text.AnnotatedString(""),
                 )
             )
+    }
+
+    @Test
+    fun inlineEditorKeepsPadLiveAndDropsDraftOnComputerChange() {
+        val state =
+            mutableStateOf(AppState(status = ConnectionStatus.CONNECTED, selectedId = "desk"))
+        val deliveries = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            BedsideTheme {
+                RemoteContent(
+                    state.value,
+                    RemoteActions(
+                        textForComputer = { pc, value ->
+                            deliveries += pc to value
+                            "first"
+                        }
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("Type on computer").performClick()
+        compose.onNodeWithTag("plate-draft").performTextInput("local draft")
+        compose.onNodeWithContentDescription("Computer trackpad.", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(0, deliveries.size) }
+        compose.onNodeWithContentDescription("Send text to computer").performClick()
+        compose.runOnIdle { assertEquals(listOf("desk" to "local draft"), deliveries) }
+        compose.onNodeWithTag("plate-draft").performTextReplacement("typed after sending")
+        compose.runOnIdle { state.value = state.value.copy(acceptedTextId = "first") }
+        compose.onNodeWithTag("plate-draft").assertTextContains("typed after sending")
+        compose.runOnIdle { state.value = state.value.copy(selectedId = "another") }
+        compose.onNodeWithTag("plate-draft").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Type on computer").performClick()
+        compose
+            .onNodeWithTag("plate-draft")
+            .assert(
+                SemanticsMatcher.expectValue(
+                    androidx.compose.ui.semantics.SemanticsProperties.EditableText,
+                    androidx.compose.ui.text.AnnotatedString(""),
+                )
+            )
+        compose.runOnIdle { assertEquals(1, deliveries.size) }
     }
 
     @Test
@@ -293,8 +482,13 @@ class RemoteAccessibilityTest {
                     AppState(
                         status = ConnectionStatus.CONNECTED,
                         remote = RemoteState(extensionConnected = true, playback = playback),
+                        browserControl =
+                            BrowserControlState(
+                                binding = BrowserBinding("test", "session", null),
+                                playback = playback,
+                            ),
                     ),
-                    RemoteActions(browser = { command, _ -> action = command }),
+                    RemoteActions(browser = { _, command, _ -> action = command }),
                 )
             }
         }
@@ -322,19 +516,46 @@ class RemoteAccessibilityTest {
     fun browserDpadSelectsElementsAndWindowsModeRetainsUniversalKeys() {
         var navigation = ""
         var key = ""
+        val ticket = BrowserBinding("fixture", "browser:1", "opaque-route")
+        val playback =
+            Playback(
+                "netflix",
+                1,
+                title = "Episode",
+                paused = true,
+                position = 1.0,
+                duration = 10.0,
+                ended = false,
+                capabilities = listOf("playPause"),
+            )
         compose.setContent {
             BedsideTheme {
                 RemoteContent(
                     AppState(
                         status = ConnectionStatus.CONNECTED,
-                        remote = RemoteState(activeSessionId = "browser:1"),
+                        remote =
+                            RemoteState(
+                                extensionConnected = true,
+                                activeSessionId = "browser:1",
+                                sessions =
+                                    listOf(BrowserSession("browser:1", 1, "netflix", "Episode")),
+                                playback = playback,
+                            ),
+                        browserControl = BrowserControlState(true, ticket, playback),
                     ),
-                    RemoteActions(key = { key = it }, navigate = { navigation = it }),
+                    RemoteActions(
+                        key = { key = it },
+                        navigate = { captured, value ->
+                            assertEquals(ticket, captured)
+                            navigation = value
+                        },
+                    ),
                 )
             }
         }
-        compose.onNodeWithContentDescription("Windows controls").performClick()
-        compose.onNodeWithText("Browser").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Open media apps").performClick()
+        compose.onNodeWithText("Browser playback").performClick()
+        compose.onNodeWithText("Navigate").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Move right").performScrollTo().performClick()
         assertEquals("right", navigation)
         assertEquals("", key)
@@ -343,6 +564,105 @@ class RemoteAccessibilityTest {
         assertEquals("down", key)
         compose.onNodeWithContentDescription("OK / Enter").performClick()
         assertEquals("enter", key)
+        compose.onNodeWithContentDescription("Seek backward").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Seek forward").assertDoesNotExist()
+    }
+
+    @Test
+    fun explicitPlaybackSurfaceOnlySendsCapturedCapabilitiesAndNeverFollowsSpotifyHint() {
+        val pc = PairedComputer("desk", "Desk", "192.168.1.2", 8765, "", "")
+        val ticket = BrowserBinding("first", "browser:1", "opaque-first")
+        val playback =
+            Playback(
+                "netflix",
+                1,
+                title = "Episode",
+                paused = true,
+                position = 10.0,
+                duration = 60.0,
+                ended = false,
+                capabilities = listOf("playPause", "seek", "skipIntro"),
+            )
+        val state =
+            mutableStateOf(
+                AppState(
+                    computers = listOf(pc),
+                    selectedId = pc.deviceId,
+                    status = ConnectionStatus.CONNECTED,
+                    remote =
+                        RemoteState(
+                            extensionConnected = true,
+                            activeSessionId = "browser:1",
+                            sessions = listOf(BrowserSession("browser:1", 1, "netflix", "Episode")),
+                            playback = playback,
+                        ),
+                    browserControl = BrowserControlState(true, ticket, playback),
+                    foregroundHint = ForegroundHint(pc.deviceId, DeskFocus.SPOTIFY),
+                )
+            )
+        val commands = mutableListOf<Triple<BrowserBinding?, String, Double?>>()
+        val browserVisibility = CopyOnWriteArrayList<Boolean>()
+        val media = mutableListOf<String>()
+        compose.setContent {
+            BedsideTheme {
+                RemoteContent(
+                    state.value,
+                    RemoteActions(
+                        browserVisible = { browserVisibility += it },
+                        browser = { route, command, position ->
+                            commands += Triple(route, command, position)
+                        },
+                        media = { media += it },
+                    ),
+                )
+            }
+        }
+        compose
+            .onNodeWithContentDescription("Computer trackpad", substring = true)
+            .assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play browser").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(emptyList<Triple<BrowserBinding?, String, Double?>>(), commands)
+        }
+        compose.onNodeWithContentDescription("Open media apps").performClick()
+        compose.onNodeWithText("Browser playback").performClick()
+        compose.waitUntil(5_000) { browserVisibility.lastOrNull() == true }
+        compose.onNodeWithContentDescription("Browser forward 10 seconds").performClick()
+        compose.runOnIdle {
+            assertEquals(Triple(ticket, "seek", 20.0), commands.single())
+            assertEquals(true, browserVisibility.last())
+            assertEquals(emptyList<String>(), media)
+            val withoutSeek = playback.copy(capabilities = listOf("playPause"))
+            state.value =
+                state.value.copy(browserControl = BrowserControlState(true, ticket, withoutSeek))
+        }
+        compose.onNodeWithContentDescription("Playback position").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Browser forward 10 seconds").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play browser").assertExists()
+        // Opening an unrelated app selector revokes the explicit browser surface;
+        // closing it re-requests that surface without transmitting a command.
+        compose.onNodeWithContentDescription("Open media apps").performClick()
+        compose.runOnIdle { assertEquals(false, browserVisibility.last()) }
+        compose.onNodeWithText("Close").performClick()
+        // The Activity window receives focus asynchronously after the dialog is
+        // dismissed. Compose idle alone does not await this WindowManager event.
+        compose.waitUntil(5_000) { browserVisibility.lastOrNull() == true }
+        compose.runOnIdle {
+            assertEquals(true, browserVisibility.last())
+            assertEquals(1, commands.size)
+            state.value = state.value.copy(browserControl = BrowserControlState(guarded = true))
+        }
+        compose.onNodeWithContentDescription("Play browser").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Browser forward 10 seconds").assertDoesNotExist()
+        compose.onNodeWithText("Browser controls unavailable.", substring = true).assertExists()
+        compose.onNodeWithContentDescription("Computer mouse").performClick()
+        compose
+            .onNodeWithContentDescription("Computer trackpad", substring = true)
+            .assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(false, browserVisibility.last())
+            assertEquals(1, commands.size)
+        }
     }
 
     @Test

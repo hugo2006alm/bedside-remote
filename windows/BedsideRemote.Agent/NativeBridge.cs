@@ -15,17 +15,32 @@ public sealed class NativeConnection(string id, Stream stream) : IDisposable
     public int? ActiveTabId { get; set; }
     public bool HasState { get; set; }
     private readonly SemaphoreSlim sendLock = new(1);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
-    public async Task<JsonElement> CommandAsync(Dictionary<string, object?> message, CancellationToken cancellationToken)
+    internal Dictionary<int, string> Routes { get; set; } = [];
+    private sealed record PendingResult(string? RouteId, TaskCompletionSource<JsonElement> Completion);
+    private readonly ConcurrentDictionary<string, PendingResult> pending = new();
+    public async Task OfferFeaturesAsync(CancellationToken token)
+    {
+        await sendLock.WaitAsync(token);
+        try { await NativeFrames.WriteAsync(stream, JsonSerializer.SerializeToUtf8Bytes(new { version = 1, type = "native.features", features = new[] { "guardedBrowserV1" } }, Protocol.Json), token); }
+        finally { sendLock.Release(); }
+    }
+    public async Task<JsonElement> CommandAsync(Dictionary<string, object?> message, CancellationToken cancellationToken, string? expectedRouteId = null, Func<Func<Task>, Task>? admitWrite = null)
     {
         var commandId = Guid.NewGuid().ToString();
-        message["version"] = 1; message["type"] = "browser.command"; message["id"] = commandId;
+        message["version"] = 1; message["type"] = expectedRouteId == null ? "browser.command" : "browser.routedCommand"; message["id"] = commandId;
+        if (expectedRouteId != null) message["expectedRouteId"] = expectedRouteId;
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        pending[commandId] = completion;
+        pending[commandId] = new(expectedRouteId, completion);
         try
         {
             await sendLock.WaitAsync(cancellationToken);
-            try { await NativeFrames.WriteAsync(stream, JsonSerializer.SerializeToUtf8Bytes(message, Protocol.Json), cancellationToken); }
+            try
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(message, Protocol.Json);
+                Task Write() => NativeFrames.WriteAsync(stream, bytes, cancellationToken);
+                if (admitWrite == null) await Write();
+                else await admitWrite(Write);
+            }
             finally { sendLock.Release(); }
             return await completion.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
         }
@@ -33,11 +48,15 @@ public sealed class NativeConnection(string id, Stream stream) : IDisposable
     }
     public void Complete(JsonElement result)
     {
-        if (pending.TryGetValue(result.GetProperty("id").GetString()!, out var completion)) completion.TrySetResult(result);
+        if (!pending.TryGetValue(result.GetProperty("id").GetString()!, out var entry)) return;
+        var type = result.GetProperty("type").GetString();
+        if (entry.RouteId == null ? type != "browser.result" :
+            type != "browser.guardedResult" || !result.TryGetProperty("routeId", out var route) || route.GetString() != entry.RouteId) return;
+        entry.Completion.TrySetResult(result);
     }
     public void Dispose()
     {
-        foreach (var item in pending.Values) item.TrySetException(new IOException("Browser disconnected."));
+        foreach (var item in pending.Values) item.Completion.TrySetException(new IOException("Browser disconnected."));
         stream.Dispose();
     }
 }
@@ -69,13 +88,14 @@ public sealed class NativeBridge
     private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken cancellationToken)
     {
         var connection = new NativeConnection(Guid.NewGuid().ToString("N"), pipe);
-        engine.AddNative(connection);
         try
         {
+            await connection.OfferFeaturesAsync(cancellationToken);
+            engine.AddNative(connection);
             while (await NativeFrames.ReadAsync(pipe, cancellationToken) is { } bytes)
             {
                 var message = NativeProtocol.Parse(bytes);
-                if (message.GetProperty("type").GetString() == "browser.result") connection.Complete(message);
+                if (message.GetProperty("type").GetString() is "browser.result" or "browser.guardedResult") connection.Complete(message);
                 else await engine.UpdateNativeAsync(connection, message, cancellationToken);
             }
         }

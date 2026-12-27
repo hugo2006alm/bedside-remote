@@ -12,6 +12,8 @@ export class NativeLink {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private attempts = 0;
   private confirmed = false;
+  private epoch: string | undefined;
+  get guardedEpoch() { return this.epoch; }
   private awaiting = false;
   private handshake: ReturnType<typeof setTimeout> | undefined;
   lastError = '';
@@ -23,6 +25,7 @@ export class NativeLink {
     const previous = this.port;
     this.port = null;
     this.confirmed = false;
+    this.epoch = undefined;
     this.awaiting = false;
     this.clearHandshake();
     previous?.disconnect();
@@ -35,22 +38,28 @@ export class NativeLink {
       const port = browser.runtime.connectNative(HOST_NAME);
       this.port = port;
       this.confirmed = false;
+      this.epoch = undefined;
       this.awaiting = true;
       port.onMessage.addListener(message => {
         if (this.port !== port) return;
         const ready = object(message) && onlyKeys(message, ['version', 'type']) && message.version === 1 && message.type === 'native.ready';
+        const features = object(message) && onlyKeys(message, ['version', 'type', 'features']) && message.version === 1 &&
+          message.type === 'native.features' && Array.isArray(message.features) && message.features.length === 1 && message.features[0] === 'guardedBrowserV1';
+        const changedFeatures = features && this.epoch === undefined;
+        if (changedFeatures) this.epoch = crypto.randomUUID();
         // A valid command also confirms older hosts that predate the optional ready notice.
         const legacyCommand = !ready && (() => { try { parseNativeCommand(message); return true; } catch { return false; } })();
-        if ((ready || legacyCommand) && !this.confirmed) {
+        if ((ready || features || legacyCommand) && !this.confirmed) {
           this.clearHandshake(); this.confirmed = true; this.awaiting = false; this.attempts = 0; this.lastError = '';
           this.changed();
         }
-        if (!ready) this.receive(message);
+        else if (changedFeatures) this.changed();
+        if (!ready && !features) this.receive(message);
       });
       port.onDisconnect.addListener(() => {
         if (this.port !== port) return;
         this.port = null;
-        this.clearHandshake(); this.confirmed = false; this.awaiting = false;
+        this.clearHandshake(); this.confirmed = false; this.epoch = undefined; this.awaiting = false;
         this.lastError = failureMessage(port.error ?? browser.runtime.lastError, 'Windows agent disconnected or Native Messaging host is not registered.');
         this.changed();
         this.retry = setTimeout(() => this.connect(), reconnectDelay(this.attempts++));
@@ -64,7 +73,7 @@ export class NativeLink {
       this.changed();
     } catch (cause) {
       this.port = null;
-      this.clearHandshake(); this.confirmed = false; this.awaiting = false;
+      this.clearHandshake(); this.confirmed = false; this.epoch = undefined; this.awaiting = false;
       this.lastError = failureMessage(cause, 'Cannot connect to the Windows Native Messaging host.');
       this.changed();
       this.retry = setTimeout(() => this.connect(), reconnectDelay(this.attempts++));

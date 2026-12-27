@@ -17,6 +17,7 @@ internal class TrackpadGesture(
     private val doubleTapMillis: Long,
     private val tapMillis: Long,
     private val dragSupported: Boolean,
+    private val invertVerticalScroll: Boolean = false,
     private val emit: (TrackpadAction) -> Unit,
 ) {
     var dragging = false
@@ -56,7 +57,7 @@ internal class TrackpadGesture(
                 emit(TrackpadAction.Drag("end"))
             }
             // Windows-style direction: dragging fingers down sends wheel-up.
-            if (distance >= slop) remainder += dy * 4
+            if (distance >= slop) remainder += dy * (if (invertVerticalScroll) -4f else 4f)
             val steps = remainder.toInt()
             if (steps != 0) {
                 emit(TrackpadAction.Scroll(steps))

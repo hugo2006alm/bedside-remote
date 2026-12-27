@@ -7,7 +7,10 @@ import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 val WireJson = Json {
     ignoreUnknownKeys = false
@@ -65,6 +68,8 @@ data class AgentCatalog(
 ) {
     fun validate(): AgentCatalog {
         require(version == 1 && apps.size <= 5 && controls.size <= 8)
+        require(controls.distinct().size == controls.size)
+        require(controls.all { it.matches(Regex("[A-Za-z][A-Za-z0-9]{0,63}")) })
         require(apps.map { it.appId }.distinct().size == apps.size)
         require(
             apps.all {
@@ -76,6 +81,31 @@ data class AgentCatalog(
         return this
     }
 }
+
+// Only a complete, well-formed old catalog can authorize the legacy path.
+// JSON primitive string coercion must not interpret malformed controls as a
+// valid catalog without the guardedBrowserV1 marker.
+internal fun decodeAgentCatalog(status: Int, json: String): AgentCatalog? {
+    if (status != 200 || json.toByteArray().size > 65536) return null
+    return runCatching {
+            val fields = WireJson.parseToJsonElement(json).jsonObject
+            require(fields.keys == setOf("version", "controls", "apps"))
+            require(fields["version"] == JsonPrimitive(1))
+            require((fields["controls"] as JsonArray).all { it is JsonPrimitive && it.isString })
+            require(
+                (fields["apps"] as JsonArray).all {
+                    val app = it as JsonObject
+                    app.keys == setOf("appId", "name", "kind") &&
+                        app.values.all { field -> field is JsonPrimitive && field.isString }
+                }
+            )
+            WireJson.decodeFromString<AgentCatalog>(fields.toString()).validate()
+        }
+        .getOrNull()
+}
+
+internal fun isRawBrowserRelativeSeek(action: String, command: String?): Boolean =
+    action == "media.command" && command in setOf("seekForward", "seekBackward")
 
 @Serializable
 data class RemoteState(
@@ -153,6 +183,103 @@ data class Playback(
     val capabilities: List<String>,
     val error: String? = null,
 )
+
+// A locally revocable render/gesture ticket; never substitute a newer target.
+data class BrowserBinding(val revision: String, val sessionId: String, val routeId: String?)
+
+data class BrowserControlState(
+    val guarded: Boolean = false,
+    val binding: BrowserBinding? = null,
+    val playback: Playback? = null,
+)
+
+@Serializable
+internal data class BrowserTarget(
+    val sessionId: String,
+    val routeId: String,
+    val playback: Playback,
+) {
+    fun matches(selectedSession: String?, selectedPlayback: Playback?): Boolean =
+        sessionId == selectedSession &&
+            playback.tabId == selectedPlayback?.tabId &&
+            playback.platform == selectedPlayback?.platform
+}
+
+internal fun decodeBrowserTarget(status: Int, json: String): BrowserTarget? {
+    if (status != 200 || json.toByteArray().size > 4096) return null
+    return runCatching {
+            val fields = WireJson.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject
+            require(
+                fields.keys == setOf("version", "target") &&
+                    fields["version"] == kotlinx.serialization.json.JsonPrimitive(1)
+            )
+            if (fields["target"] == kotlinx.serialization.json.JsonNull) return null
+            val target = fields["target"] as JsonObject
+            require(target.keys == setOf("sessionId", "routeId", "playback"))
+            require(
+                setOf("sessionId", "routeId").all {
+                    val field = target[it]
+                    field is JsonPrimitive && field.isString
+                }
+            )
+            val player = target["playback"] as JsonObject
+            val required =
+                setOf(
+                    "platform",
+                    "tabId",
+                    "title",
+                    "paused",
+                    "position",
+                    "duration",
+                    "ended",
+                    "capabilities",
+                )
+            val allowed = required + setOf("videoId", "channel", "error")
+            require(player.keys.containsAll(required) && player.keys.all { it in allowed })
+            require(
+                (setOf("platform", "title", "videoId", "channel", "error") intersect player.keys)
+                    .all {
+                        val field = player[it]
+                        field is JsonPrimitive && field.isString
+                    }
+            )
+            require(
+                setOf("tabId", "position", "duration").all {
+                    val field = player[it]
+                    field is JsonPrimitive && !field.isString
+                }
+            )
+            require(
+                setOf("paused", "ended").all {
+                    player[it] in setOf(JsonPrimitive(true), JsonPrimitive(false))
+                }
+            )
+            require(
+                (player["capabilities"] as JsonArray).all { it is JsonPrimitive && it.isString }
+            )
+            val result = WireJson.decodeFromString<BrowserTarget>(target.toString())
+            require(result.sessionId.isNotBlank() && result.sessionId.toByteArray().size <= 128)
+            require(
+                java.util.UUID.fromString(result.routeId).toString() == result.routeId &&
+                    result.routeId != "00000000-0000-0000-0000-000000000000"
+            )
+            val playback = result.playback
+            require(
+                playback.tabId >= 0 &&
+                    playback.platform in setOf("youtube", "netflix") &&
+                    playback.position.isFinite() &&
+                    playback.position >= 0 &&
+                    playback.duration.isFinite() &&
+                    playback.duration >= 0 &&
+                    (playback.videoId == null ||
+                        playback.videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) &&
+                    playback.capabilities.distinct().size == playback.capabilities.size &&
+                    playback.capabilities.all { it in browserCommands }
+            )
+            result
+        }
+        .getOrNull()
+}
 
 @Serializable
 data class QueueEntry(val entryId: String, val videoId: String, val url: String, val title: String)
