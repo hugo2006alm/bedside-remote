@@ -21,6 +21,8 @@ test('background tracks multiple tabs, explicit selection, reload and native com
   let snapshotRequests = 0;
   let connections = 0;
   let nativeError: { message: string } | undefined;
+  let delayLegacy = false;
+  let releaseLegacy: (() => void) | undefined;
   const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   const live = new Map([[1, { id: 1, url, active: true }], [2, { id: 2, url: 'https://www.netflix.com/watch/123', active: false }]]);
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -39,7 +41,9 @@ test('background tracks multiple tabs, explicit selection, reload and native com
       sendMessage: async (tabId: number, message: { type: string }) => {
         if (message.type === 'player.identity') return { instance: identities.get(tabId), url: live.get(tabId)?.url };
         if (message.type === 'player.snapshot') { snapshotRequests++; return { ok: true }; }
-        playerCommands.push({ tabId, message }); return { ok: true };
+        playerCommands.push({ tabId, message });
+        if (delayLegacy) await new Promise<void>(resolve => { releaseLegacy = resolve; });
+        return { ok: true };
       }
     },
     alarms: { onAlarm: new EventBus(), create: async () => {} }
@@ -138,5 +142,259 @@ test('background tracks multiple tabs, explicit selection, reload and native com
     nativeMessage.emit({ version: 1, type: 'browser.command', id: 'legacy-confirm', command: 'selectTab', tabId: 132 });
     await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal((await status()).connected, true, 'a valid legacy command confirms an older host without a ready notice');
+    const count = playerCommands.length;
+    delayLegacy = true;
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'old-inflight', command: 'playPause', tabId: 132 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(releaseLegacy);
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'old-queued', command: 'playPause', tabId: 132 });
+    await Promise.all(runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') }));
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    delayLegacy = false; releaseLegacy(); releaseLegacy = undefined;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(playerCommands.length, count + 1, 'queued legacy command cannot cross native reconnection');
+    assert.equal(nativeOut.some(message => message.id === 'old-inflight' || message.id === 'old-queued'), false, 'retired results cannot go to new port');
+    nativeMessage.emit({ version: 1, type: 'browser.command', id: 'new-after-reconnect', command: 'playPause', tabId: 132 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(playerCommands.length, count + 2);
+    assert.equal(nativeOut.find(message => message.id === 'new-after-reconnect')?.ok, true);
+  } finally { releaseLegacy?.(); for (const timer of timers) clearTimeout(timer); }
+});
+
+test('guarded route is offered only after feature negotiation and rejects active, document, capability and reconnect races', async () => {
+  const { webcrypto } = await import('node:crypto');
+  const runtimeMessage = new EventBus(), nativeMessage = new EventBus(), nativeDisconnect = new EventBus();
+  const activated = new EventBus(), updated = new EventBus(), removed = new EventBus();
+  const nativeOut: Record<string, unknown>[] = [];
+  const playerCommands: { tabId: number; message: Record<string, unknown> }[] = [];
+  const resets: { tabId: number; epoch: string; type: string }[] = [];
+  const live = new Map([[1, { id: 1, url: 'https://www.netflix.com/watch/1', active: true }],
+    [2, { id: 2, url: 'https://www.netflix.com/watch/2', active: false }]]);
+  const identity = new Map<number, { instance: string; routeId?: string; epoch?: string }>();
+  const stepCapable = new Map<number, string>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let hold: (() => void) | undefined;
+  let delayCommand = false;
+  const api = {
+    runtime: {
+      id: 'fixture', onMessage: runtimeMessage, getURL: (path: string) => 'moz-extension://fixture/' + path,
+      getManifest: () => ({ host_permissions: ['https://www.netflix.com/*'] }),
+      connectNative: () => ({ onMessage: nativeMessage, onDisconnect: nativeDisconnect, postMessage: (value: Record<string, unknown>) => nativeOut.push(value), disconnect: () => {} })
+    },
+    tabs: {
+      get: async (id: number) => live.get(id), query: async () => [],
+      onActivated: activated, onUpdated: updated, onRemoved: removed,
+      sendMessage: async (tabId: number, message: Record<string, unknown>) => {
+        if (message.type === 'player.identity') return { ...identity.get(tabId), url: live.get(tabId)?.url };
+        if (message.type === 'player.stepIdentity') return stepCapable.has(tabId)
+          ? { ...identity.get(tabId), url: live.get(tabId)?.url, ready: true, stepRouteId: stepCapable.get(tabId) } : undefined;
+        if (message.type === 'player.snapshot') return { ok: true };
+        if (message.type === 'player.routeReset' || message.type === 'player.routeInvalidate') {
+          resets.push({ tabId, epoch: message.epoch as string, type: message.type }); return { ok: true };
+        }
+        playerCommands.push({ tabId, message });
+        if (delayCommand) await new Promise<void>(resolve => { hold = resolve; });
+        return { ok: true };
+      }
+    },
+    alarms: { onAlarm: new EventBus(), create: async () => {} }
+  };
+  const module = await build({ entryPoints: ['src/background.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+  runInNewContext(module.outputFiles[0]!.text, {
+    browser: api, crypto: webcrypto, TextEncoder, URL, console,
+    setTimeout: (callback: () => void, delay: number) => {
+      const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay); timers.add(timer); return timer;
+    },
+    clearTimeout: (timer: ReturnType<typeof setTimeout>) => { timers.delete(timer); clearTimeout(timer); }
+  });
+  const a = webcrypto.randomUUID(), b = webcrypto.randomUUID(), changed = webcrypto.randomUUID();
+  const state = (caps: string[] = ['playPause', 'seek']) => ({ platform: 'netflix', title: 'Video', paused: true, position: 10, duration: 120, ended: false, capabilities: caps });
+  function sendState(tabId: number, instance: string, routeId?: string, epoch?: string, revision = 1, caps?: string[]) {
+    const message = { type: 'player.state', instance, state: state(caps), ...(routeId && epoch ? { routeId, epoch, revision } : {}) };
+    return runtimeMessage.emit(message, { id: api.runtime.id, tab: live.get(tabId), frameId: 0, url: live.get(tabId)!.url })[0] as Promise<{ ok: boolean }>;
+  }
+  async function report(tabId: number, instance: string, routeId?: string, epoch?: string, revision = 1, caps?: string[]) {
+    identity.set(tabId, { instance, routeId, epoch });
+    return sendState(tabId, instance, routeId, epoch, revision, caps);
+  }
+  const offer = () => nativeMessage.emit({ version: 1, type: 'native.features', features: ['guardedBrowserV1'] });
+  const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+  async function command(id: string, tabId: number, routeId: string, name = 'playPause') {
+    nativeMessage.emit({ version: 1, type: 'browser.routedCommand', id, tabId, expectedRouteId: routeId, command: name });
+    await wait();
+    return nativeOut.filter(message => message.id === id).at(-1);
+  }
+  try {
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    await report(1, 'one'); await report(2, 'two');
+    assert.equal(nativeOut.at(-1)?.type, 'browser.state');
+    assert.ok(!(nativeOut.at(-1)?.tabs as Record<string, unknown>[])[0]!.routeId);
+    offer(); await wait();
+    const epoch = resets.find(item => item.tabId === 1)!.epoch;
+    assert.equal(nativeOut.at(-1)?.type, 'browser.routedState');
+    assert.ok((nativeOut.at(-1)?.tabs as Record<string, unknown>[]).every(item => item.routeId === null));
+    assert.equal((await report(1, 'one', a, epoch)).ok, true);
+    assert.equal((await report(2, 'two', b, epoch)).ok, true);
+    activated.emit({ tabId: 2 });
+    assert.equal((await command('stale-active', 1, a))?.ok, false);
+    assert.equal(playerCommands.length, 0);
+    activated.emit({ tabId: 99 });
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'unknown activated target must invalidate guarded selection');
+    assert.equal((await command('unknown-active', 2, b))?.ok, false);
+    activated.emit({ tabId: 1 });
+    assert.equal((await command('stale-aba', 1, a))?.ok, false, 'A→B→A selection must invalidate the old A route');
+    assert.equal((await sendState(1, 'one', a, epoch, 2)).ok, false, 'a stale selected-tab report cannot restore the retired lease');
+    assert.equal((await command('wrong-route', 1, b))?.ok, false);
+    const reselected = webcrypto.randomUUID();
+    assert.equal((await report(1, 'one', reselected, epoch, 3)).ok, true);
+    const valid = await command('valid', 1, reselected);
+    assert.equal(valid?.type, 'browser.guardedResult'); assert.equal(valid?.ok, true); assert.equal(valid?.routeId, reselected);
+    assert.equal(playerCommands.at(-1)?.tabId, 1);
+    assert.equal((await report(1, 'one', changed, epoch, 4, ['seek'])).ok, true);
+    assert.equal((await sendState(1, 'one', reselected, epoch, 3)).ok, false, 'late old route cannot overwrite source replacement');
+    assert.equal((await command('old-source', 1, a))?.ok, false);
+    assert.equal((await command('missing-capability', 1, changed))?.ok, false);
+    assert.equal(playerCommands.length, 1);
+    live.get(1)!.url = 'https://www.netflix.com/watch/3';
+    updated.emit(1, { url: live.get(1)!.url });
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'selected tab navigation cannot transiently select another guarded target');
+    assert.ok(resets.some(item => item.tabId === 1 && item.type === 'player.routeInvalidate'));
+    assert.equal((await sendState(1, 'one', changed, epoch, 5)).ok, false, 'invalidated URL route cannot resurrect even before new content response');
+    const fresh = webcrypto.randomUUID();
+    await report(1, 'new-document', fresh, epoch);
+    assert.equal((await command('old-doc', 1, changed))?.ok, false);
+    delayCommand = true;
+    await command('in-flight', 1, fresh);
+    assert.ok(hold);
+    await runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') })[0];
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    assert.equal(nativeOut.at(-1)?.type, 'browser.state', 'new extension reconnecting to an old agent stays legacy until offer');
+    offer(); await wait();
+    const newEpoch = resets.filter(item => item.tabId === 1).at(-1)!.epoch;
+    assert.notEqual(newEpoch, epoch);
+    hold?.(); delayCommand = false; await wait();
+    assert.equal(nativeOut.filter(message => message.id === "in-flight").at(-1), undefined, 'old delayed ACK cannot leak into a new port');
+    assert.equal((await command('pre-reset', 1, fresh))?.ok, false);
+    const renewedA = webcrypto.randomUUID(), renewedB = webcrypto.randomUUID();
+    await report(1, 'new-document', renewedA, newEpoch, 2);
+    await report(2, 'two', renewedB, newEpoch, 2);
+    removed.emit(1);
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'selected tab removal must await real browser activation');
+    await report(2, 'two', renewedB, newEpoch, 3);
+    assert.equal(nativeOut.at(-1)?.activeTabId, undefined, 'background playback report must not implicitly select an arbitrary tab');
+    assert.equal((await command('auto-fallback', 2, renewedB))?.ok, false);
+    assert.equal(playerCommands.length, 2);
+    activated.emit({ tabId: 2 });
+    assert.equal((await command('selected-after-removal', 2, renewedB))?.ok, true);
+    assert.equal(playerCommands.length, 3);
+    const stepState = () => (nativeOut.filter(message => message.type === 'browser.stepState').at(-1)?.tabs as Record<string, unknown>[])
+      ?.find(tab => tab.tabId === 2);
+    nativeMessage.emit({ version: 1, type: 'native.stepOffer', extra: true }); await wait();
+    assert.equal(stepState(), undefined, 'malformed offer does not negotiate');
+    assert.equal((await command('pre-offer-step', 2, renewedB, 'seekBack10'))?.ok, false);
+    nativeMessage.emit({ version: 1, type: 'native.stepOffer' }); await wait();
+    assert.equal(stepState()?.stepReady, false, 'new agent and old content remain guarded but without new capability');
+    assert.equal((await command('old-content', 2, renewedB, 'seekBack10'))?.ok, false);
+    const stepA = webcrypto.randomUUID();
+    stepCapable.set(2, stepA);
+    await report(2, 'two', renewedB, newEpoch, 4);
+    assert.equal(stepState()?.stepReady, true);
+    assert.equal(stepState()?.stepRouteId, stepA);
+    assert.equal((await command('not-v2-step', 2, renewedB, 'seekBack10'))?.ok, false);
+    assert.equal((await command('admit-step', 2, stepA, 'seekBack10'))?.ok, true);
+    const dispatched = playerCommands.at(-1)!;
+    assert.equal(dispatched.tabId, 2);
+    assert.equal((dispatched.message.command as Record<string,unknown>).command, 'seekBack10');
+    assert.equal((dispatched.message.command as Record<string,unknown>).position, undefined);
+    const count = playerCommands.length;
+    await report(2, 'two', renewedB, newEpoch, 5, ['playPause']);
+    assert.equal(stepState()?.stepReady, false);
+    assert.equal((await command('cap-lost-step', 2, stepA, 'seekForward10'))?.ok, false);
+    assert.equal(playerCommands.length, count);
+    const stepB = webcrypto.randomUUID();
+    stepCapable.set(2, stepB);
+    await report(2, 'two', renewedB, newEpoch, 6);
+    assert.equal(stepState()?.stepRouteId, stepB);
+    assert.equal((await command('stale-gen', 2, stepA, 'seekForward10'))?.ok, false);
+    assert.equal(playerCommands.length, count);
+    // Keep an acknowledgement pending across loss/reacquisition.
+    delayCommand = true;
+    nativeMessage.emit({ version: 1, type: 'browser.routedCommand', id: 'late-step-ack', tabId: 2, expectedRouteId: stepB, command: 'seekForward10' });
+    await wait();
+    assert.ok(hold);
+    stepCapable.delete(2);
+    await report(2, 'two', renewedB, newEpoch, 7);
+    const stepC = webcrypto.randomUUID();
+    stepCapable.set(2, stepC);
+    await report(2, 'two', renewedB, newEpoch, 8);
+    delayCommand = false;
+    hold(); hold = undefined;
+    await wait();
+    assert.equal(nativeOut.find(message => message.id === 'late-step-ack')?.ok, false);
+    assert.equal(stepState()?.stepRouteId, stepC);
+    assert.equal(playerCommands.length, count + 1);
+    activated.emit({ tabId: 99 }); activated.emit({ tabId: 2 });
+    assert.equal((await command('step-aba', 2, stepC, 'seekForward10'))?.ok, false, 'route retirement applies to relative steps too');
+    assert.equal(playerCommands.length, count + 1);
+    await runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') })[0];
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    assert.equal(nativeOut.at(-1)?.type, 'browser.state');
+    offer(); await wait();
+    assert.equal(nativeOut.at(-1)?.type, 'browser.routedState', 'old guarded agent after reconnect never receives step frames');
+  } finally { hold?.(); for (const timer of timers) clearTimeout(timer); }
+});
+
+
+test('queued YouTube navigation dispatches the canonical explicit Play intent instead of a stale toggle', async () => {
+  const runtimeMessage = new EventBus(), nativeMessage = new EventBus();
+  const nativeOut: Record<string, unknown>[] = [];
+  const commands: unknown[] = [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+  const live = { id: 1, url, active: true };
+  const id = 'bedside-remote@hugo2006alm';
+  let instance = 'old';
+  const state = { platform: 'youtube', title: 'Queue fixture', paused: true, position: 0, duration: 100,
+    ended: false, capabilities: ['playPause', 'seek'], videoId: 'dQw4w9WgXcQ' };
+  const report = async () => await Promise.all(runtimeMessage.emit({ type: 'player.state', instance, state },
+    { id, tab: live, frameId: 0, url: live.url }));
+  const api = {
+    runtime: {
+      id, onMessage: runtimeMessage, getURL: (path: string) => 'moz-extension://fixture/' + path,
+      getManifest: () => ({ host_permissions: ['https://www.youtube.com/*'] }),
+      connectNative: () => ({ onMessage: nativeMessage, onDisconnect: new EventBus(), disconnect: () => {},
+        postMessage: (message: Record<string, unknown>) => nativeOut.push(message) })
+    },
+    tabs: {
+      get: async () => live, query: async () => [], onActivated: new EventBus(), onUpdated: new EventBus(), onRemoved: new EventBus(),
+      update: async () => { instance = 'new'; await report(); return live; },
+      sendMessage: async (tabId: number, message: { type: string; command?: unknown }) => {
+        assert.equal(tabId, 1);
+        if (message.type === 'player.identity') return { instance, url: live.url };
+        if (message.type === 'player.snapshot') return { ok: true };
+        commands.push(message.command);
+        return { ok: true };
+      }
+    },
+    alarms: { onAlarm: new EventBus(), create: async () => {} }
+  };
+  const bundle = await build({ entryPoints: ['src/background.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+  runInNewContext(bundle.outputFiles[0]!.text, {
+    browser: api, URL, TextEncoder, console,
+    setTimeout: (callback: () => void, delay: number) => {
+      const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay);
+      timers.add(timer); return timer;
+    },
+    clearTimeout: (timer: ReturnType<typeof setTimeout>) => { timers.delete(timer); clearTimeout(timer); }
+  });
+  try {
+    nativeMessage.emit({ version: 1, type: 'native.ready' });
+    await report();
+    const command = { version: 1, type: 'browser.command', id: 'queued', command: 'openYoutube', url, tabId: 1 };
+    nativeMessage.emit(command);
+    for (let n = 0; n < 20 && !nativeOut.some(x => x.type === 'browser.result' && x.id === 'queued'); n++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(nativeOut.find(x => x.type === 'browser.result' && x.id === 'queued')?.ok, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(commands)), [command], 'an already-autoplaying document must get an idempotent intent, never playPause');
   } finally { for (const timer of timers) clearTimeout(timer); }
 });

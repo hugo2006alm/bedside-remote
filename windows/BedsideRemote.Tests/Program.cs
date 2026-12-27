@@ -11,6 +11,26 @@ void Reject(Action action, string message)
     try { action(); } catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidDataException) { passed++; return; }
     throw new Exception("Accepted invalid input: " + message);
 }
+var stableOwner = new WindowOwner(1, 23, 45);
+var activeContext = ForegroundContext.Sample(() => true, () => stableOwner, p => p == 45);
+Check(activeContext == new ForegroundContext(1, "spotify"), "Stable identified foreground owner maps to the fixed app ID");
+Check(JsonSerializer.Serialize(ForegroundContext.Unknown, Protocol.Json) == """{"version":1,"foregroundAppId":null}""", "Unknown discloses no foreground metadata");
+Check(ForegroundContext.Sample(() => false, () => throw new Exception(), _ => throw new Exception()) == ForegroundContext.Unknown, "Locked/disconnected console is never sampled");
+Check(ForegroundContext.Sample(() => true, () => default, _ => throw new Exception()) == ForegroundContext.Unknown, "Missing foreground never queries a process");
+foreach (var changed in new[] { new WindowOwner(2, 23, 45), new WindowOwner(1, 24, 45), new WindowOwner(1, 23, 46), default })
+{
+    var firstSample = true;
+    WindowOwner Capture() { if (!firstSample) return changed; firstSample = false; return stableOwner; }
+    Check(ForegroundContext.Sample(() => true, Capture, _ => true) == ForegroundContext.Unknown, "Switching HWND/thread/PID or losing focus invalidates the sample");
+}
+var desktopChecks = 0;
+Check(ForegroundContext.Sample(() => ++desktopChecks == 1, () => stableOwner, _ => true) == ForegroundContext.Unknown, "Locking mid-sample invalidates the result");
+Check(ForegroundContext.Sample(() => true, () => stableOwner, _ => false) == ForegroundContext.Unknown, "Unsupported foreground is not inferred from the last active player");
+Check(ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, ForegroundContext.SpotifyApplication), "Exact Store identity is recognized");
+Check(!ForegroundContext.IsSpotify(null, ForegroundContext.SpotifyApplication) &&
+    !ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, "Spotify.exe") &&
+    !ForegroundContext.IsSpotify("other", ForegroundContext.SpotifyApplication) &&
+    !ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, ForegroundContext.SpotifyApplication + "2"), "AUMID alone, image names and near-matches are not trusted");
 Command Parse(string action, string payload, long sequence = 1, string? id = null) => Protocol.ParseCommand(Encoding.UTF8.GetBytes($$"""{"version":1,"type":"command","id":"{{id ?? Guid.NewGuid().ToString()}}","sequence":{{sequence}},"action":"{{action}}","payload":{{payload}}} """));
 using (var corpus = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "youtube-url-cases.json"))))
     foreach (var sample in corpus.RootElement.EnumerateArray())
@@ -97,6 +117,58 @@ var native = """{"version":1,"type":"browser.state","activeTabId":1,"tabs":[{"pl
 Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(native)).GetProperty("tabs").GetArrayLength() == 1, "Native player state");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("\"seek\"", "\"shell\"", StringComparison.Ordinal))), "Native action allowlist");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("\"duration\":60", "\"duration\":-1", StringComparison.Ordinal))), "Negative duration");
+const string routeId = "11111111-2222-4333-8444-555555555555";
+Check(Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command = "seek", position = 1.0 })).Action == "browser.commandFor", "Guarded seek has exact target and position.");
+Check(Parse("browser.navigateFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, key = "right" })).Action == "browser.navigateFor", "Guarded navigation accepted.");
+Reject(() => Parse("browser.commandFor", "{\"sessionId\":\"test:1\",\"command\":\"playPause\"}"), "Guarded route required");
+Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command = "openYoutube" })), "Guarded tab launch forbidden");
+Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command = "playPause", routeId })), "Legacy envelope rejects route field");
+Reject(() => Parse("browser.navigateFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId = "invalid", key = "right" })), "Route UUID format");
+var routedState = native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal).Replace("\"tabId\":1", "\"tabId\":1,\"routeId\":\"" + routeId + "\"", StringComparison.Ordinal);
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState)).GetProperty("tabs")[0].GetProperty("routeId").GetString() == routeId, "Routed state exact route");
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("routeId").ValueKind == JsonValueKind.Null, "Unknown route explicit null");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal))), "Routed state requires route field");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("browser.routedState", "browser.state", StringComparison.Ordinal))), "Legacy state shape unchanged");
+foreach (var command in new[] { "seekBack10", "seekForward10" })
+{
+    Check(Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command })).Action == "browser.commandFor", "Fixed guarded relative step accepted");
+    Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command, position = 10 })), "Relative step cannot take absolute position");
+    Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command, delta = 10 })), "Relative step cannot take an arbitrary delta");
+    Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command })), "Legacy action cannot carry relative intent");
+}
+var stepRouteId = Guid.NewGuid().ToString("D");
+var stepState = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    version = 1,
+    type = "browser.stepState",
+    activeTabId = 1,
+    tabs = new[] {
+    new { platform = "netflix", tabId = 1, routeId, stepReady = true, stepRouteId, title = "Fixture", paused = true, position = 10, duration = 120, ended = false, capabilities = new[] { "seek" } } }
+});
+Check(NativeProtocol.Parse(stepState).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean(), "Negotiated step frame has exact per-tab readiness");
+var stepJson = Encoding.UTF8.GetString(stepState);
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true,", "", StringComparison.Ordinal))), "Readiness is required, not inferred");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepRouteId\":\"" + stepRouteId + "\",", "", StringComparison.Ordinal))), "Generation required even for unready peers");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + stepRouteId + "\"", "null", StringComparison.Ordinal))), "Ready state requires generation");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + stepRouteId + "\"", "\"" + routeId + "\"", StringComparison.Ordinal))), "Relative generation cannot be ordinary route");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true", "\"stepReady\":false", StringComparison.Ordinal))), "Unready state cannot retain generation");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"netflix\"", "\"youtube\"", StringComparison.Ordinal))), "Seek step must belong to Netflix");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))), "Step readiness requires current route");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"seek\"", "\"playPause\"", StringComparison.Ordinal))), "Step readiness requires seek capability");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("browser.stepState", "browser.routedState", StringComparison.Ordinal))), "Legacy routed frame cannot carry step readiness");
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true", "\"stepReady\":false", StringComparison.Ordinal).Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal).Replace("\"" + stepRouteId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean() == false, "Unconfirmed route truthfully advertises no step");
+var fixtureRoot = Path.Combine(Path.GetTempPath(), "Synthetic-CurrentUser");
+var officialShell = Path.Combine(fixtureRoot, "Programs", "Stremio", "stremio-shell-ng.exe");
+var stremioProbes = new List<string>();
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, path => { stremioProbes.Add(path); return path == officialShell; }) == officialShell
+    && stremioProbes.SequenceEqual([officialShell]), "Official v5 current-user shell lookup uses a single exact documented path");
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, path => path.EndsWith("stremio.exe", StringComparison.Ordinal)) == null,
+    "The v5 probe does not guess legacy or lookalike names");
+Check(StremioInstall.SelectDefaultShell(null, _ => throw new Exception("Unexpected probe")) == null
+    && StremioInstall.SelectDefaultShell("", _ => throw new Exception("Unexpected probe")) == null
+    && StremioInstall.SelectDefaultShell("relative", _ => throw new Exception("Unexpected probe")) == null,
+    "Missing or relative known-folder roots never probe the working directory");
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, _ => false) == null, "Missing official v5 shell remains unavailable");
 Console.WriteLine($"PASS: {passed} Windows core checks. No desktop input was injected.");
 
 sealed class TestClock : TimeProvider

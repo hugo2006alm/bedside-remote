@@ -193,9 +193,14 @@ struct QueueView: View {
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("theme") private var theme = "system"
+    @AppStorage("theme") private var theme = "dark"
+    @AppStorage("invertVerticalScroll") private var invertVerticalScroll = false
     @AppStorage("sensitivity") private var sensitivity = 1.5
     @AppStorage("haptics") private var haptics = false
+    @AppStorage("ambientAnimation") private var ambientAnimation = true
+    @AppStorage("reduceRemoteMotion") private var reduceRemoteMotion = false
+    @AppStorage("reduceDockTransparency") private var reduceDockTransparency = false
+    @AppStorage("prioritizeEpisodeActions") private var prioritizeEpisodeActions = false
     let updates: ReleaseUpdates
     @AppStorage("automaticUpdateChecks") private var automaticChecks = true
 
@@ -208,11 +213,29 @@ struct SettingsView: View {
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
                 }
+                Section("Controls and motion") {
+                    Toggle("Ambient reflections", isOn: $ambientAnimation).accessibilityIdentifier("ambient-animation")
+                    Toggle("Reduce remote motion", isOn: $reduceRemoteMotion).accessibilityIdentifier("reduce-remote-motion")
+                    Toggle("Opaque control dock", isOn: $reduceDockTransparency).accessibilityIdentifier("opaque-dock")
+                    Toggle("Show episode actions first", isOn: $prioritizeEpisodeActions).accessibilityIdentifier("prioritize-episode-actions")
+                }
                 Section("Pointer") {
                     Slider(value: $sensitivity, in: 0.5...3) { Text("Pointer sensitivity") }
                         .accessibilityValue(String(format: "%.1f×", sensitivity))
                     LabeledContent("Sensitivity", value: String(format: "%.1f×", sensitivity))
+                    Toggle("Invert vertical scroll", isOn: $invertVerticalScroll)
+                        .accessibilityIdentifier("invert-vertical-scroll")
+                    Text(invertVerticalScroll ? "Two fingers down scrolls down." : "Two fingers down scrolls up.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Haptic feedback", isOn: $haptics)
+                }
+                Section("Help") {
+                    GuideLauncher(firstUse: false)
+                    NavigationLink {
+                        ConnectionHelpView()
+                    } label: {
+                        Label("Connection and access", systemImage: "lock.shield")
+                    }.accessibilityIdentifier("connection-help")
                 }
                 Section("Updates") {
                     Toggle("Check automatically", isOn: $automaticChecks)
@@ -230,9 +253,37 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden).background(Desk.paper)
+            .accessibilityIdentifier("remote-settings-form")
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 
+}
+
+/// Optional, local help. It does not own a connection or send remote commands.
+private struct ConnectionHelpView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                topic("Pair safely", "Compare all 64 characters of the fingerprint on the phone and in the Windows agent. If they match, enter the six-digit code and approve the phone on Windows. If they differ, do not pair.")
+                topic("Offline or reconnecting", "Wake the computer, check Bedside Remote on Windows, and make sure both devices are on the same local network. Open More → Devices and choose your saved computer or tap Reconnect. Temporary loss does not require pairing again.")
+                topic("Authorization revoked", "If Windows revokes access, pair again with a new code and Windows approval. Forget only removes the connection from this phone. Revoke access on Windows to end the phone’s authorization.")
+                topic("Playback controls unavailable", "Use the touchpad or open More → Touch Bar. Windows media keys can affect another player.")
+            }
+            .frame(maxWidth: 540, alignment: .leading).padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Desk.paper)
+        .accessibilityIdentifier("connection-help-page")
+        .navigationTitle("Connection and access")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func topic(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(detail).font(.body)
+        }
+    }
 }

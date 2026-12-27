@@ -5,35 +5,45 @@ struct Trackpad: UIViewRepresentable {
     let enabled: Bool
     let supportsDrag: Bool
     let sensitivity: Double
+    let invertVerticalScroll: Bool
     let haptics: Bool
     let deviceID: String?
+    let onContact: (Bool) -> Void
     let send: (String, [String: Any]) -> Void
 
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ surface: Surface, context: Context) {
-        if surface.deviceID != deviceID || !enabled || !supportsDrag {
-            surface.endDrag(sendRelease: surface.deviceID == deviceID)
+        if surface.deviceID != deviceID || !enabled {
+            surface.cancelContact(sendRelease: surface.deviceID == deviceID)
+        } else if !supportsDrag {
+            surface.endDrag(sendRelease: true)
         }
         surface.deviceID = deviceID
         surface.send = send
+        surface.onContact = onContact
         surface.isUserInteractionEnabled = enabled
         surface.supportsDrag = supportsDrag
         surface.sensitivity = sensitivity
+        surface.invertVerticalScroll = invertVerticalScroll
         surface.haptics = haptics
     }
 
     static func dismantleUIView(_ uiView: Surface, coordinator: ()) {
-        uiView.endDrag(sendRelease: true)
+        uiView.cancelContact(sendRelease: true)
     }
 
     final class Surface: UIView {
         var send: (String, [String: Any]) -> Void = { _, _ in }
+        var onContact: (Bool) -> Void = { _ in }
         var supportsDrag = false
         var sensitivity = 1.5
+        var invertVerticalScroll = false {
+            didSet { if invertVerticalScroll != oldValue { wheel = TrackpadWheel() } }
+        }
         var haptics = false
         var deviceID: String?
-        private var touchesInContact = Set<UITouch>()
+        private var contacts = TrackpadContacts<UITouch>()
         private var origin = CGPoint.zero
         private var lastCenter = CGPoint.zero
         private var lastTap: (time: TimeInterval, point: CGPoint)?
@@ -41,7 +51,7 @@ struct Trackpad: UIViewRepresentable {
         private var maximumFingers = 0
         private var moved = false
         private var dragging = false
-        private var wheelRemainder = 0.0
+        private var wheel = TrackpadWheel()
         private var keepAlive: Task<Void, Never>?
 
         init() {
@@ -75,7 +85,7 @@ struct Trackpad: UIViewRepresentable {
         }
 
         private func center() -> CGPoint {
-            let locations = touchesInContact.map { $0.location(in: self) }
+            let locations = contacts.active.map { $0.location(in: self) }
             let count = CGFloat(locations.count)
             guard count > 0 else { return .zero }
             return CGPoint(x: locations.reduce(0) { $0 + $1.x } / count,
@@ -83,17 +93,18 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            let first = touchesInContact.isEmpty
-            touchesInContact.formUnion(touches)
+            guard isUserInteractionEnabled else { return }
+            let first = contacts.begin(touches)
             lastCenter = center()
             if first {
+                onContact(true)
                 origin = lastCenter
                 firstTouchTime = touches.first?.timestamp ?? 0
                 maximumFingers = 0
                 moved = false
-                wheelRemainder = 0
+                wheel = TrackpadWheel()
             }
-            maximumFingers = max(maximumFingers, touchesInContact.count)
+            maximumFingers = max(maximumFingers, contacts.active.count)
             if maximumFingers > 1 {
                 lastTap = nil
                 endDrag(sendRelease: true)
@@ -114,13 +125,14 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard isUserInteractionEnabled, contacts.containsAny(touches) else { return }
             let point = center()
             let dx = Double(point.x - lastCenter.x)
             let dy = Double(point.y - lastCenter.y)
             lastCenter = point
             if hypot(point.x - origin.x, point.y - origin.y) > 7 { moved = true }
             guard moved || dragging else { return }
-            if touchesInContact.count == 1 && maximumFingers == 1 {
+            if contacts.active.count == 1 && maximumFingers == 1 {
                 let movement: [String: Any] = ["dx": min(1000, max(-1000, dx * sensitivity)),
                                                 "dy": min(1000, max(-1000, dy * sensitivity))]
                 if dragging {
@@ -128,18 +140,18 @@ struct Trackpad: UIViewRepresentable {
                 } else {
                     send("input.pointer", movement)
                 }
-            } else if touchesInContact.count == 2 {
-                wheelRemainder -= dy * sensitivity * 5
-                let delta = Int(wheelRemainder)
-                wheelRemainder -= Double(delta)
-                if delta != 0 { send("input.scroll", ["delta": min(1200, max(-1200, delta))]) }
+            } else if contacts.active.count == 2 {
+                let delta = wheel.take(dy, sensitivity: sensitivity, inverted: invertVerticalScroll)
+                if delta != 0 { send("input.scroll", ["delta": delta]) }
             }
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            touchesInContact.subtract(touches)
+            guard isUserInteractionEnabled, contacts.containsAny(touches) else { return }
+            let finished = contacts.end(touches)
             lastCenter = center()
-            guard touchesInContact.isEmpty else { return }
+            guard finished else { return }
+            onContact(false)
             let end = touches.first?.timestamp ?? 0
             if dragging {
                 endDrag(sendRelease: true)
@@ -150,9 +162,18 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            touchesInContact.removeAll()
+            guard contacts.containsAny(touches) else { return }
+            cancelContact(sendRelease: true)
+            onContact(false)
+        }
+
+        // Called during representable updates/dismantling, not only touch callbacks.
+        // The parent resets presentation hold on visibility/device/connection change.
+        func cancelContact(sendRelease: Bool) {
+            contacts.cancel()
             lastTap = nil
-            endDrag(sendRelease: true)
+            wheel = TrackpadWheel()
+            endDrag(sendRelease: sendRelease)
         }
 
         func endDrag(sendRelease: Bool) {
