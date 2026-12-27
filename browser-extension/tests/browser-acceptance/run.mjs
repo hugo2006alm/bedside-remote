@@ -1,9 +1,10 @@
 // Real-browser adapter acceptance. Test driver + isolated browser profiles only.
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, relative, sep } from 'node:path';
 import { once } from 'node:events';
@@ -24,10 +25,7 @@ const engines = {
   },
   zen: {
     driver: process.env.BEDSIDE_GECKO_DRIVER,
-    caps: {
-      browserName: 'firefox',
-      'moz:firefoxOptions': {binary: process.env.BEDSIDE_ZEN_BIN, args: ['-headless', '-wait-for-browser', '-width', '1280', '-height', '900']}
-    }
+    caps: { browserName: 'firefox' }
   }
 };
 const chosen = process.argv[2] ? [process.argv[2]] : ['edge', 'zen'];
@@ -39,12 +37,20 @@ const bundle = await build({ absWorkingDir: root, write: false, bundle: true, gl
 const browserCode = bundle.outputFiles[0].text;
 const scratchRoot = resolve(tmpdir());
 const profiles = await mkdtemp(join(scratchRoot, 'bedside-browser-acceptance-'));
+let zenCleanupConfirmed = true;
 engines.edge.caps['ms:edgeOptions'].args.push('--user-data-dir=' + join(profiles, 'edge'));
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const execFileAsync = promisify(execFile);
 const bind = (server) => new Promise((ok, reject) => {
   server.once('error', reject);
   server.listen(0, '127.0.0.1', () => ok(server.address().port));
 });
+const reservePort = async () => {
+  const reserve = createServer();
+  const port = await bind(reserve);
+  await new Promise(ok => reserve.close(ok));
+  return port;
+};
 const media = await readFile(join(base,'fixture.webm'));
 const bootstrap = [
   "const video = document.querySelector('video'); video.muted = true; video.src = '/fixture.webm'; video.preload = 'auto';",
@@ -64,14 +70,48 @@ async function eventually(fn, description, ms=8000) {
   throw new Error(description + ' timed out');
 }
 
+// Zen's Windows launcher may exit successfully while its new profile's
+// child processes continue running. Start an explicitly owned headless
+// profile, then use GeckoDriver's documented --connect-existing. Do not
+// attach to a user browser or relax the driver's origin/system access.
+async function ownedZen(profile, marionettePort, cleanup = false) {
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$profile=$env:BEDSIDE_MATRIX_OWNED_PROFILE",
+    "$binary=$env:BEDSIDE_MATRIX_OWNED_BINARY",
+    "$port=[int]$env:BEDSIDE_MATRIX_OWNED_PORT",
+    "function Get-OwnedZen { Get-CimInstance Win32_Process -Filter \"Name='zen.exe'\" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($binary,[StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine -and $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0 } }",
+    "$owners=@(Get-OwnedZen)",
+    "if($env:BEDSIDE_MATRIX_CLEANUP -eq '1'){ foreach($owner in $owners){ $fresh=Get-CimInstance Win32_Process -Filter \"ProcessId=$($owner.ProcessId)\" -ErrorAction SilentlyContinue; if($fresh -and $fresh.CreationDate -eq $owner.CreationDate -and $fresh.ExecutablePath -and $fresh.ExecutablePath.Equals($binary,[StringComparison]::OrdinalIgnoreCase) -and $fresh.CommandLine -and $fresh.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0){ Stop-Process -Id $fresh.ProcessId -ErrorAction SilentlyContinue } }; $until=[DateTime]::UtcNow.AddSeconds(5); do { $remaining=@(Get-OwnedZen); if(!$remaining.Count){ break }; Start-Sleep -Milliseconds 250 } while([DateTime]::UtcNow -lt $until); if($remaining.Count){ throw 'Owned Zen processes did not exit.' }; $listeners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $port }); if($listeners.Count){ throw 'Reserved Marionette endpoint did not close.' }; Write-Output 'clean'; exit 0 }",
+    "$listeners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $port })",
+    "if(!$listeners.Count){ Write-Output 'waiting'; exit 0 }",
+    "$ids=@($owners | ForEach-Object { $_.ProcessId })",
+    "if(@($listeners | Where-Object { $_.LocalAddress -notin @('127.0.0.1','::1') -or $_.OwningProcess -notin $ids }).Count){ throw 'Marionette listener is not owned and loopback-only.' }",
+    "Write-Output 'ready'"
+  ].join('; ');
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    windowsHide: true, timeout: cleanup ? 15000 : 5000,
+    env: { ...process.env, BEDSIDE_MATRIX_OWNED_PROFILE: profile,
+      BEDSIDE_MATRIX_OWNED_BINARY: resolve(process.env.BEDSIDE_ZEN_BIN),
+      BEDSIDE_MATRIX_OWNED_PORT: String(marionettePort), BEDSIDE_MATRIX_CLEANUP: cleanup ? '1' : '0' }
+  });
+  if (cleanup) {
+    assert.equal(stdout.trim(), 'clean', 'Owned Zen process and endpoint cleanup not confirmed');
+    return true;
+  }
+  return stdout.trim() === 'ready';
+}
+
 async function wd(browser, port, origin) {
   const engine = engines[browser];
   assert.ok(engine?.driver && (browser !== 'zen' || process.env.BEDSIDE_ZEN_BIN), 'Missing WebDriver or Zen executable path');
   const log = [];
-  const child = spawn(engine.driver, browser === 'edge' ? ['--port=' + port] : ['--port', String(port)], {windowsHide: true});
-  child.stderr.on('data', chunk => log.push(String(chunk))); child.stdout.on('data', chunk => log.push(String(chunk)));
-  child.on('error', err => log.push(err.message));
-  let id;
+  let child, launcher, zenProfile, marionettePort, id;
+  const capture = process => {
+    process.stderr.on('data', chunk => log.push(String(chunk)));
+    process.stdout.on('data', chunk => log.push(String(chunk)));
+    process.on('error', err => log.push(err.message));
+  };
   async function request(path, data, method) {
     const response = await fetch('http://127.0.0.1:' + port + path, {
       method: method ?? (data ? 'POST' : 'GET'),
@@ -83,8 +123,49 @@ async function wd(browser, port, origin) {
     return result.value;
   }
   try {
+    if (browser === 'zen') {
+      zenProfile = join(profiles, 'zen');
+      zenCleanupConfirmed = false;
+      await mkdir(zenProfile);
+      // The fixture HTTP server is a known loopback listener that is not
+      // owned by Zen. Prove the ownership check rejects it before starting
+      // or connecting any browser session.
+      await assert.rejects(ownedZen(zenProfile, Number(new URL(origin).port)), /Marionette listener is not owned and loopback-only/);
+      console.log(JSON.stringify({browser:'zen', test:'reject-unowned-loopback-listener', status:'pass'}));
+      marionettePort = await reservePort();
+      // Same isolated new-instance/profile model as signed-consent smoke,
+      // with the supported headless Marionette testing protocol, local-only.
+      await writeFile(join(zenProfile, 'user.js'), [
+        'user_pref("browser.aboutwelcome.enabled", false);',
+        'user_pref("browser.shell.checkDefaultBrowser", false);',
+        'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+        'user_pref("browser.startup.firstrunSkipsHomepage", true);',
+        'user_pref("browser.startup.page", 0);',
+        'user_pref("browser.startup.homepage", "about:blank");',
+        'user_pref("remote.force-local", true);',
+        'user_pref("marionette.port", ' + marionettePort + ');'
+      ].join('\n') + '\n');
+      launcher = spawn(process.env.BEDSIDE_ZEN_BIN,
+        ['-new-instance', '-no-remote', '-profile', zenProfile, '--marionette', '-headless', '-wait-for-browser', '-width', '1280', '-height', '900', 'about:blank'],
+        {windowsHide: true});
+      capture(launcher);
+      await eventually(() => ownedZen(zenProfile, marionettePort), 'owned loopback Zen Marionette listener', 20000);
+      child = spawn(engine.driver, ['--host', '127.0.0.1', '--port', String(port), '--connect-existing',
+        '--marionette-host', '127.0.0.1', '--marionette-port', String(marionettePort)], {windowsHide: true});
+    } else {
+      child = spawn(engine.driver, ['--port=' + port], {windowsHide: true});
+    }
+    capture(child);
     await eventually(() => request('/status').then(() => true).catch(() => false), 'WebDriver startup');
     const session = await request('/session', {capabilities: {alwaysMatch: engine.caps}});
+    if (browser === 'zen') {
+      assert.equal(typeof session.capabilities['moz:profile'], 'string', 'WebDriver did not identify its Zen profile');
+      assert.equal((await realpath(session.capabilities['moz:profile'])).toLowerCase(), (await realpath(zenProfile)).toLowerCase(), 'WebDriver must own the disposable Zen profile');
+      assert.ok(await ownedZen(zenProfile, marionettePort), 'Zen listener changed before synthetic navigation');
+      console.log(JSON.stringify({browser:'zen', test:'owned-loopback-marionette', status:'pass'}));
+    }
+    // Never direct subsequent commands, including DELETE, to an
+    // unverified Zen session. Its driver and owned process cleanup still run.
     id = session.sessionId;
     const run = (path, data) => request('/session/' + id + path, data);
     await run('/timeouts', {pageLoad:20000, script:10000});
@@ -185,9 +266,19 @@ async function wd(browser, port, origin) {
     throw error;
   } finally {
     if (id) await request('/session/' + id, undefined, 'DELETE').catch(() => {});
-    if (child.exitCode === null && child.signalCode === null) {
+    if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
       child.kill();
+      await Promise.race([exited, delay(5000)]).catch(() => {});
+    }
+    if (zenProfile && marionettePort) {
+      await ownedZen(zenProfile, marionettePort, true);
+      zenCleanupConfirmed = true;
+      console.log(JSON.stringify({browser:'zen', test:'owned-process-and-endpoint-cleanup', status:'pass'}));
+    }
+    if (launcher && launcher.exitCode === null && launcher.signalCode === null) {
+      const exited = once(launcher, 'exit');
+      launcher.kill();
       await Promise.race([exited, delay(5000)]).catch(() => {});
     }
   }
@@ -212,14 +303,13 @@ const server = createServer((req,res) => {
 try {
   const http = await bind(server);
   for (const browser of chosen) {
-    const reserve = createServer();
-    const port = await bind(reserve);
-    await new Promise(ok => reserve.close(ok));
+    const port = await reservePort();
     await wd(browser,port,'http://127.0.0.1:'+http);
   }
 } finally {
   server.close();
   const scratch = relative(scratchRoot, resolve(profiles));
   assert.ok(scratch.startsWith('bedside-browser-acceptance-') && !scratch.includes(sep), 'Unexpected scratch profile path');
-  await rm(profiles,{recursive:true,force:true,maxRetries:3}).catch(() => {});
+  if (zenCleanupConfirmed) await rm(profiles,{recursive:true,force:true,maxRetries:3});
+  else console.error('Owned Zen cleanup was not confirmed; retaining disposable scratch profile.');
 }

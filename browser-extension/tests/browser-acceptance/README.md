@@ -11,7 +11,7 @@ $env:BEDSIDE_ZEN_BIN = 'C:/Program Files/Zen Browser/zen.exe'
 node tests/browser-acceptance/run.mjs
 ```
 
-Append `edge` or `zen` to run a single engine. The harness has no public-page mode. It uses only isolated WebDriver profiles and does not change installed add-ons, browser defaults or browser settings outside those profiles. A passing fixture is not a passing live test.
+Append `edge` or `zen` to run a single engine. The harness has no public-page mode. It uses only isolated WebDriver profiles and does not change installed add-ons, browser defaults or browser settings outside those profiles. On Windows, Zen starts a disposable headless profile and its launcher can exit while the browser child remains. The harness therefore starts and verifies that profile’s unique loopback-only Marionette listener, connects GeckoDriver using the documented existing-session option, checks the returned profile, and confirms that owned processes and the listener close on completion. It never attaches to an existing user browser or allows system-access WebDriver commands. A passing fixture is not a passing live test.
 
 For the full installed-product check: approve the signed browser add-on in the target profile, confirm **Windows agent connected**, start a known title yourself, then verify the phone shows title/progress and can play/pause, seek and open/close only the contextual menus that the title actually exposes. Repeat in Edge (including the Store PWA if used) and Zen on supported media. Record browser/profile type and per-control outcomes, not account details or viewing history.
 
