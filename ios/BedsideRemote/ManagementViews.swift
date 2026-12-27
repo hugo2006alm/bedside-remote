@@ -193,7 +193,8 @@ struct QueueView: View {
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("theme") private var theme = "system"
+    @AppStorage("theme") private var theme = "dark"
+    @AppStorage("invertVerticalScroll") private var invertVerticalScroll = false
     @AppStorage("sensitivity") private var sensitivity = 1.5
     @AppStorage("haptics") private var haptics = false
     let updates: ReleaseUpdates
@@ -212,8 +213,13 @@ struct SettingsView: View {
                     Slider(value: $sensitivity, in: 0.5...3) { Text("Pointer sensitivity") }
                         .accessibilityValue(String(format: "%.1f×", sensitivity))
                     LabeledContent("Sensitivity", value: String(format: "%.1f×", sensitivity))
+                    Toggle("Invert vertical scroll", isOn: $invertVerticalScroll)
+                        .accessibilityIdentifier("invert-vertical-scroll")
+                    Text(invertVerticalScroll ? "Two fingers down scrolls down." : "Two fingers down scrolls up.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Haptic feedback", isOn: $haptics)
                 }
+                Section("Help") { GuideLauncher(firstUse: false) }
                 Section("Updates") {
                     Toggle("Check automatically", isOn: $automaticChecks)
                     LabeledContent("Installed", value: ReleaseUpdates.installedVersion)

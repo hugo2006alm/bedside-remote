@@ -24,6 +24,128 @@ import org.junit.Test
 
 class TransportSecurityTest {
     @Test
+    fun focusReadsOnlyOnVisibleValidatedSocketAndNeverSendsCommands() {
+        server().use { pc ->
+            val socket = java.util.concurrent.LinkedBlockingQueue<WebSocket>()
+            val states = CountDownLatch(1)
+            val presented = CountDownLatch(1)
+            val commands = java.util.concurrent.atomic.AtomicInteger()
+            pc.enqueue(
+                MockResponse()
+                    .withWebSocketUpgrade(
+                        object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                socket.add(webSocket)
+                            }
+
+                            override fun onMessage(webSocket: WebSocket, text: String) {
+                                commands.incrementAndGet()
+                            }
+
+                            override fun onClosing(
+                                webSocket: WebSocket,
+                                code: Int,
+                                reason: String,
+                            ) {
+                                webSocket.close(code, reason)
+                            }
+                        }
+                    )
+            )
+            pc.enqueue(MockResponse().setBody("""{"version":1,"foregroundAppId":"spotify"}"""))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val transport =
+                RemoteTransport(
+                    scope,
+                    {},
+                    { states.countDown() },
+                    {},
+                    {},
+                    onFocus = {
+                        if (it?.forSelected("desk") == DeskFocus.SPOTIFY) presented.countDown()
+                    },
+                )
+            try {
+                transport.connect(
+                    PairedComputer(
+                        "desk",
+                        "Desk",
+                        "127.0.0.1",
+                        pc.port,
+                        fingerprint,
+                        "paired-token",
+                    )
+                )
+                assertEquals("/ws", pc.takeRequest(5, TimeUnit.SECONDS)?.path)
+                val peer = requireNotNull(socket.poll(5, TimeUnit.SECONDS))
+                transport.setFocusVisible(true)
+                assertNull(pc.takeRequest(200, TimeUnit.MILLISECONDS))
+                transport.setFocusVisible(false)
+                peer.send("""{"type":"state","version":1}""")
+                assertTrue(states.await(5, TimeUnit.SECONDS))
+                assertNull(pc.takeRequest(200, TimeUnit.MILLISECONDS))
+                transport.setFocusVisible(true)
+                val get = requireNotNull(pc.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("GET", get.method)
+                assertEquals("/context/v1", get.path)
+                assertEquals("Bearer paired-token", get.getHeader("Authorization"))
+                assertEquals("no-store", get.getHeader("Cache-Control"))
+                assertTrue(presented.await(5, TimeUnit.SECONDS))
+                transport.setFocusVisible(false)
+                assertNull(pc.takeRequest(1200, TimeUnit.MILLISECONDS))
+                assertEquals(0, commands.get())
+            } finally {
+                transport.disconnect()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun contextTransportRejectsOversizeResponsesAndRedirects() = runBlocking {
+        server().use { pc ->
+            server().use { elsewhere ->
+                // Chunk framing is an HTTP/1.1 wire feature, not an HTTP/2 body.
+                val client =
+                    RemoteTransport.pinnedClient(fingerprint, "127.0.0.1")
+                        .newBuilder()
+                        .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                        .build()
+                val target =
+                    PairedComputer(
+                        "desk",
+                        "Desk",
+                        "127.0.0.1",
+                        pc.port,
+                        fingerprint,
+                        "paired-token",
+                    )
+                val valid = """{"version":1,"foregroundAppId":"spotify"}"""
+                try {
+                    pc.enqueue(MockResponse().setChunkedBody(valid.padEnd(4096, ' '), 200))
+                    assertEquals(FocusRead.Sample(DeskFocus.SPOTIFY), readFocus(client, target))
+                    pc.enqueue(MockResponse().setChunkedBody(valid.padEnd(4097, ' '), 200))
+                    assertEquals(FocusRead.Retry, readFocus(client, target))
+                    pc.enqueue(
+                        MockResponse()
+                            .setResponseCode(307)
+                            .addHeader("Location", "https://127.0.0.1:${elsewhere.port}/unexpected")
+                    )
+                    assertEquals(FocusRead.Retry, readFocus(client, target))
+                    assertEquals(0, elsewhere.requestCount)
+                    pc.enqueue(MockResponse().setResponseCode(403))
+                    assertEquals(FocusRead.Denied, readFocus(client, target))
+                    pc.enqueue(MockResponse().setResponseCode(404))
+                    assertEquals(FocusRead.Unsupported, readFocus(client, target))
+                } finally {
+                    client.connectionPool.evictAll()
+                    client.dispatcher.executorService.shutdown()
+                }
+            }
+        }
+    }
+
+    @Test
     fun mediaLaunchUsesOnlyTheCurrentlyConnectedComputer() {
         server().use { first ->
             server().use { second ->
@@ -123,6 +245,12 @@ class TransportSecurityTest {
                         openedSecond.await(5, TimeUnit.SECONDS) &&
                             connected.tryAcquire(5, TimeUnit.SECONDS)
                     )
+                    // Late samples / a cancellation from the first surface cannot move or
+                    // release a button on the newly selected computer.
+                    for (action in
+                        listOf("input.pointer", "input.scroll", "input.click", "input.drag")) {
+                        assertNull(transport.send(action, JsonObject(emptyMap()), "first"))
+                    }
                     transport.send(
                         "app.launch",
                         JsonObject(mapOf("appId" to JsonPrimitive("youtube"))),
@@ -430,7 +558,20 @@ class TransportSecurityTest {
                     )
                 )
                 assertTrue(opened.await(5, TimeUnit.SECONDS))
-                transport.send("input.key", JsonObject(mapOf("key" to JsonPrimitive("up"))))
+                // A stale composer must not type on the newly selected socket, nor reserve a
+                // sequence.
+                assertNull(
+                    transport.send(
+                        "input.text",
+                        JsonObject(mapOf("text" to JsonPrimitive("old draft"))),
+                        "another-device",
+                    )
+                )
+                transport.send(
+                    "input.key",
+                    JsonObject(mapOf("key" to JsonPrimitive("up"))),
+                    "phone",
+                )
                 transport.send("input.key", JsonObject(mapOf("key" to JsonPrimitive("enter"))))
                 assertTrue(received.await(5, TimeUnit.SECONDS))
                 assertTrue(accepted.await(5, TimeUnit.SECONDS))

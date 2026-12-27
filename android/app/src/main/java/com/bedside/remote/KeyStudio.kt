@@ -72,7 +72,8 @@ private val modifiers = listOf("ctrl" to "Ctrl", "alt" to "Alt", "shift" to "Shi
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun KeyboardDialog(state: AppState, actions: RemoteActions, onDismiss: () -> Unit) {
-    var draft by remember(state.selectedId) { mutableStateOf("") }
+    val device = state.selectedId
+    var draft by remember(device) { mutableStateOf(PlateDraft()) }
     var mode by rememberSaveable { mutableStateOf(false) }
     var bank by rememberSaveable { mutableStateOf("Navigation") }
     var menu by remember { mutableStateOf(false) }
@@ -81,8 +82,7 @@ internal fun KeyboardDialog(state: AppState, actions: RemoteActions, onDismiss: 
         remember(state.selectedId, state.connected, mode, state.catalog.controls) {
             mutableStateOf(emptySet<String>())
         }
-    val startAccepted = remember(state.selectedId) { state.textAccepted }
-    LaunchedEffect(state.textAccepted) { if (state.textAccepted != startAccepted) draft = "" }
+    LaunchedEffect(state.acceptedTextId) { draft = draft.accepted(state.acceptedTextId) }
     val ready = state.connected && !state.textPending
     val advanced = "keyStudio" in state.catalog.controls
 
@@ -112,19 +112,23 @@ internal fun KeyboardDialog(state: AppState, actions: RemoteActions, onDismiss: 
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 OutlinedTextField(
-                    draft,
-                    { draft = it },
+                    draft.text,
+                    { draft = draft.edit(it) },
                     label = { Text("Text to send") },
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = ready,
-                    supportingText = { Text("${draft.length} / 4096") },
-                    isError = draft.length > 4096,
+                    enabled = state.connected && device != null,
+                    supportingText = { Text("${draft.text.length} / 4096") },
+                    isError = draft.text.length > 4096,
                 )
                 Button(
-                    { actions.text(draft) },
-                    enabled = ready && draft.isNotEmpty() && draft.length <= 4096,
+                    {
+                        device?.let {
+                            draft = draft.submitted(actions.textForComputer(it, draft.text))
+                        }
+                    },
+                    enabled = ready && device != null && draft.valid,
                 ) {
                     Text(if (state.textPending) "Sending…" else "Send text")
                 }

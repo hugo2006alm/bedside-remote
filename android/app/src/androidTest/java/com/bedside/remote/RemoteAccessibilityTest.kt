@@ -20,6 +20,58 @@ class RemoteAccessibilityTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
+    fun scrollPreferenceUsesSettingsAndSurvivesAStoreReload() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "test-scroll-" + java.util.UUID.randomUUID()
+        val isolated =
+            object : android.content.ContextWrapper(ctx) {
+                override fun getSharedPreferences(key: String, mode: Int) =
+                    ctx.getSharedPreferences(name, mode)
+            }
+        try {
+            val store = SecureStore(isolated)
+            val inverted = mutableStateOf(store.invertVerticalScroll)
+            assertEquals(false, inverted.value)
+            compose.setContent {
+                BedsideTheme {
+                    RemoteContent(
+                        AppState(invertVerticalScroll = inverted.value),
+                        RemoteActions(
+                            invertVerticalScroll = {
+                                store.invertVerticalScroll = it
+                                inverted.value = it
+                            }
+                        ),
+                    )
+                }
+            }
+            compose.onNodeWithContentDescription("Settings").performClick()
+            val toggle = compose.onNodeWithContentDescription("Invert vertical scroll")
+            toggle.performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle {
+                // Commit waits for the earlier asynchronous apply, then read the
+                // actual isolated XML (a second SharedPreferences object is cached).
+                check(ctx.getSharedPreferences(name, 0).edit().commit())
+                val xml = File(ctx.applicationInfo.dataDir, "shared_prefs/$name.xml")
+                val root =
+                    javax.xml.parsers.DocumentBuilderFactory.newInstance()
+                        .newDocumentBuilder()
+                        .parse(xml)
+                        .documentElement
+                val values = root.getElementsByTagName("boolean")
+                val pref =
+                    (0 until values.length)
+                        .map { values.item(it) as org.w3c.dom.Element }
+                        .single { it.getAttribute("name") == "invertVerticalScroll" }
+                assertEquals("true", pref.getAttribute("value"))
+                assertEquals(true, SecureStore(isolated).invertVerticalScroll)
+            }
+        } finally {
+            ctx.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun multipleAvailableComputersRequireAnExplicitChoice() {
         val first = PairedComputer("first", "Office PC", "192.168.1.2", 8765, "", "")
         val second = PairedComputer("second", "Bedroom PC", "192.168.1.3", 8765, "", "")
@@ -168,12 +220,20 @@ class RemoteAccessibilityTest {
 
     @Test
     fun keyboardKeepsRejectedDraftAndClearsOnlyAfterAcceptedAcknowledgement() {
-        val state = mutableStateOf(AppState(status = ConnectionStatus.CONNECTED))
+        val state =
+            mutableStateOf(AppState(status = ConnectionStatus.CONNECTED, selectedId = "desk"))
+        var attempts = 0
         compose.setContent {
             BedsideTheme {
                 KeyboardDialog(
                     state.value,
-                    RemoteActions(text = { state.value = state.value.copy(textPending = true) }),
+                    RemoteActions(
+                        textForComputer = { target, _ ->
+                            assertEquals("desk", target)
+                            state.value = state.value.copy(textPending = true)
+                            "command-${++attempts}"
+                        }
+                    ),
                     {},
                 )
             }
@@ -183,7 +243,12 @@ class RemoteAccessibilityTest {
         compose.onNodeWithText("Text to send").assertTextContains("Keep café 😀")
         compose.runOnIdle { state.value = state.value.copy(textPending = false, error = "Busy") }
         compose.onNodeWithText("Text to send").assertTextContains("Keep café 😀")
-        compose.runOnIdle { state.value = state.value.copy(textAccepted = 1) }
+        compose.onNodeWithText("Send text").performClick()
+        compose.runOnIdle { state.value = state.value.copy(acceptedTextId = "command-1") }
+        compose.onNodeWithText("Text to send").assertTextContains("Keep café 😀")
+        compose.runOnIdle {
+            state.value = state.value.copy(textPending = false, acceptedTextId = "command-2")
+        }
         compose
             .onNodeWithText("Text to send")
             .assert(
@@ -192,6 +257,47 @@ class RemoteAccessibilityTest {
                     androidx.compose.ui.text.AnnotatedString(""),
                 )
             )
+    }
+
+    @Test
+    fun inlineEditorKeepsPadLiveAndDropsDraftOnComputerChange() {
+        val state =
+            mutableStateOf(AppState(status = ConnectionStatus.CONNECTED, selectedId = "desk"))
+        val deliveries = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            BedsideTheme {
+                RemoteContent(
+                    state.value,
+                    RemoteActions(
+                        textForComputer = { pc, value ->
+                            deliveries += pc to value
+                            "first"
+                        }
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("Type on computer").performClick()
+        compose.onNodeWithTag("plate-draft").performTextInput("local draft")
+        compose.onNodeWithContentDescription("Computer trackpad.", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(0, deliveries.size) }
+        compose.onNodeWithContentDescription("Send text to computer").performClick()
+        compose.runOnIdle { assertEquals(listOf("desk" to "local draft"), deliveries) }
+        compose.onNodeWithTag("plate-draft").performTextReplacement("typed after sending")
+        compose.runOnIdle { state.value = state.value.copy(acceptedTextId = "first") }
+        compose.onNodeWithTag("plate-draft").assertTextContains("typed after sending")
+        compose.runOnIdle { state.value = state.value.copy(selectedId = "another") }
+        compose.onNodeWithTag("plate-draft").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Type on computer").performClick()
+        compose
+            .onNodeWithTag("plate-draft")
+            .assert(
+                SemanticsMatcher.expectValue(
+                    androidx.compose.ui.semantics.SemanticsProperties.EditableText,
+                    androidx.compose.ui.text.AnnotatedString(""),
+                )
+            )
+        compose.runOnIdle { assertEquals(1, deliveries.size) }
     }
 
     @Test

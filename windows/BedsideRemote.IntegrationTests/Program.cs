@@ -72,8 +72,34 @@ var launchedApps = new List<System.Diagnostics.ProcessStartInfo>();
 var mediaApps = new MediaApps(launchedApps.Add);
 mediaApps.Launch("youtube");
 Check(launchedApps.Single().FileName == "https://www.youtube.com/" && launchedApps.Single().UseShellExecute, "YouTube launch resolves only the fixed official destination through a simulated process launcher.");
+const string netflixCurrent = "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App";
+const string netflixLegacy = "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix";
+const string spotifyStore = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+const string edgeFallback = "microsoft-edge:https://www.netflix.com/";
 mediaApps.Launch("netflix");
-Check(launchedApps[1].FileName == "microsoft-edge:https://www.netflix.com/" || launchedApps[1].Arguments == @"shell:AppsFolder\4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix", "Netflix resolves only its fixed official Edge destination or recognized Store identity.");
+Check(launchedApps[1].FileName == edgeFallback || launchedApps[1].Arguments == @"shell:AppsFolder\" + netflixCurrent || launchedApps[1].Arguments == @"shell:AppsFolder\" + netflixLegacy,
+    "The live catalogue selects a fixed Netflix destination.");
+foreach (var (ids, expected) in new (string[], string?)[]
+{
+    ([], null), ([netflixCurrent], netflixCurrent), ([netflixLegacy], netflixLegacy),
+    ([netflixCurrent, netflixLegacy], netflixCurrent), ([netflixLegacy, netflixCurrent], netflixCurrent),
+    ([netflixCurrent + ".Preview", "not-" + netflixLegacy], null)
+})
+{
+    launchedApps.Clear();
+    var catalog = new MediaApps(launchedApps.Add, () => ids);
+    var app = catalog.List().Single(entry => entry.AppId == "netflix");
+    catalog.Launch(app.AppId);
+    var launch = launchedApps.Single();
+    Check(expected == null
+        ? app.Kind == "browser" && launch.FileName == edgeFallback && launch.Arguments.Length == 0
+        : app.Kind == "app" && Path.GetFileName(launch.FileName) == "explorer.exe" && launch.Arguments == @"shell:AppsFolder\" + expected,
+        "Catalogue kind and exact Netflix launch target agree, independently of enumeration order.");
+}
+launchedApps.Clear();
+var spotifyCatalog = new MediaApps(launchedApps.Add, () => [spotifyStore, netflixCurrent]);
+spotifyCatalog.Launch(spotifyCatalog.List().Single(app => app.AppId == "spotify").AppId);
+Check(launchedApps.Single().Arguments == @"shell:AppsFolder\" + spotifyStore, "The existing Spotify Store target is preserved.");
 var focusBounds = new[] { new System.Windows.Rect(0, 0, 50, 50), new System.Windows.Rect(100, 0, 50, 50), new System.Windows.Rect(0, 100, 50, 50) };
 Check(DesktopNavigation.Nearest(focusBounds, 0, "right") == 1 && DesktopNavigation.Nearest(focusBounds, 0, "down") == 2 && DesktopNavigation.Nearest(focusBounds, 1, "right") == 1, "TV navigation chooses visible neighbors by direction and preserves selection at an edge.");
 var dragEvents = new List<uint>();
@@ -223,7 +249,13 @@ var engine = new Engine(storage, desktopInputAsync: async (command, cancellation
     else if (command.Action == "input.keystroke") observedStroke = PcStroke.Parse(command.Payload);
     else Interlocked.Increment(ref injectedInputs);
 });
+var foregroundSamples = 0;
 var server = new RemoteServer(storage, engine);
+server.ReadForeground = () =>
+{
+    Interlocked.Increment(ref foregroundSamples);
+    return new ForegroundContext(1, "spotify");
+};
 using var certificate = storage.Certificate();
 using (var reloaded = storage.Certificate()) Check(certificate.Thumbprint == reloaded.Thumbprint, "TLS identity must survive restart.");
 var pin = SHA256.HashData(certificate.RawData);
@@ -239,6 +271,8 @@ try
     using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://127.0.0.1:{port}") };
     var health = await http.GetFromJsonAsync<JsonElement>("/health", token);
     using (var unpairedApps = await http.GetAsync("/apps", token)) Check(unpairedApps.StatusCode == HttpStatusCode.Unauthorized, "Installed media apps are not exposed before authentication.");
+    using (var anonymous = await http.GetAsync("/context/v1", token))
+        Check(anonymous.StatusCode == HttpStatusCode.Unauthorized && foregroundSamples == 0, "Anonymous context requests cannot sample Windows focus");
     Check(health.GetProperty("version").GetInt32() == 1 && health.EnumerateObject().Count() == 2, "Minimal health response.");
     using var wrongPinHandler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => false };
     using var wrongPin = new HttpClient(wrongPinHandler);
@@ -252,6 +286,24 @@ try
     Check(pairResponse.IsSuccessStatusCode, "Approved pairing succeeds.");
     var paired = await pairResponse.Content.ReadFromJsonAsync<JsonElement>(token);
     var credential = paired.GetProperty("token").GetString()!; var deviceId = paired.GetProperty("deviceId").GetString()!;
+    async Task<HttpResponseMessage> GetContext(string bearer, string? origin = null)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "/context/v1");
+        req.Headers.Authorization = new("Bearer", bearer);
+        if (origin != null) req.Headers.Add("Origin", origin);
+        return await http.SendAsync(req, token);
+    }
+    using (var invalidContext = await GetContext("invalid"))
+        Check(invalidContext.StatusCode == HttpStatusCode.Unauthorized && foregroundSamples == 0, "Invalid bearer cannot sample Windows focus");
+    using (var webOrigin = await GetContext(credential, "https://example.com"))
+        Check(webOrigin.StatusCode == HttpStatusCode.Forbidden && foregroundSamples == 0, "Web origins cannot sample Windows focus");
+    using (var observed = await GetContext(credential))
+    {
+        var body = await observed.Content.ReadFromJsonAsync<JsonElement>(token);
+        Check(observed.IsSuccessStatusCode && observed.Headers.CacheControl?.NoStore == true && foregroundSamples == 1 &&
+            body.EnumerateObject().Count() == 2 && body.GetProperty("version").GetInt32() == 1 &&
+            body.GetProperty("foregroundAppId").GetString() == "spotify", "Paired no-store HTTPS context contains only the approved presentation hint");
+    }
     using (var appRequest = new HttpRequestMessage(HttpMethod.Get, "/apps"))
     {
         appRequest.Headers.Authorization = new("Bearer", credential);
@@ -462,7 +514,17 @@ try
         await flood.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Acknowledged", token);
     }
     using (var afterRateLimit = await ConnectSocket(credential)) { await Read(afterRateLimit); Check(true, "Rate limiting preserves the paired credential."); }
-    server.Revoke(deviceId);
+    server.ReadForeground = () =>
+    {
+        Interlocked.Increment(ref foregroundSamples);
+        server.Revoke(deviceId);
+        return new ForegroundContext(1, "spotify");
+    };
+    using (var duringRevocation = await GetContext(credential))
+        Check(duringRevocation.StatusCode == HttpStatusCode.Unauthorized && foregroundSamples == 2 &&
+            (await duringRevocation.Content.ReadAsByteArrayAsync(token)).Length == 0, "Revocation during sampling suppresses the response");
+    using (var revokedContext = await GetContext(credential))
+        Check(revokedContext.StatusCode == HttpStatusCode.Unauthorized && foregroundSamples == 2, "Revoked device can neither read nor resample focus");
     Check(server.Devices.Length == 0, "Device removed on revocation.");
     try { await Read(socket); throw new Exception("Revoked socket remained open."); } catch (Exception ex) when (ex is WebSocketException or EndOfStreamException) { checks++; }
     await ExpectSocketRejection(credential, null);

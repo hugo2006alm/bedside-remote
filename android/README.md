@@ -17,7 +17,7 @@ Open the Windows pairing window, then choose a discovered computer or enter its 
 
 Discovery considers all resolved addresses on Android 14 and later, with optional bounded Windows TXT hints for earlier Android versions. It rejects public, CGNAT and loopback discovery addresses and prefers an address on one of the phone's local subnets. A discovered address still requires the complete certificate fingerprint and Windows approval.
 
-Remote works independently of the browser extension. Remote opens on the touchpad. Slide to move, tap to click, tap with two fingers for a right click, slide with two fingers to scroll, or double-tap and hold to drag. Accessible click and scroll actions are available on the touchpad. Windows controls opens volume, media, Start and directional navigation. Browser playback appears below the touchpad, with a dialog fallback on short screens or at large font scales. Keyboard sends Unicode text to the focused Windows field. Share an official HTTPS YouTube link to Bedside Remote or paste one in Queue, then choose Play now, Play next or Add to queue. Queue changes are acknowledged by Windows; playback may still require a browser gesture because of autoplay restrictions.
+Remote works independently of the browser extension. Remote opens on the touchpad. Slide to move, tap to click, tap with two fingers for a right click, slide with two fingers to scroll, or double-tap and hold to drag. Accessible click and scroll actions are available on the touchpad. Two fingers down scrolls toward the top by default; enable **Invert vertical scroll** in Settings for the opposite direction. Named accessibility actions always keep their stated direction. Windows controls opens volume, media, Start and directional navigation. Browser playback appears below the touchpad, with a dialog fallback on short screens or at large font scales. Keyboard sends Unicode text to the focused Windows field. Share an official HTTPS YouTube link to Bedside Remote or paste one in Queue, then choose Play now, Play next or Add to queue. Queue changes are acknowledged by Windows; playback may still require a browser gesture because of autoplay restrictions.
 
 **Keyboard:** choose **Write text** to send Unicode (including accents and emoji) to the Windows field that already has focus. Choose **PC keys** for navigation, function keys F1–F24, letters, digits, symbols and a number pad. Tap Ctrl, Alt, Shift or Win, then one key; the modifiers release automatically. **Edit shortcuts** offers Copy, Paste, Cut, Undo and Select all on the PC itself, without transferring its clipboard. Update the Windows agent to unlock the full layout. Fn and secure-desktop actions are not available.
 
@@ -26,6 +26,10 @@ With several pairings, Remote checks saved addresses in parallel on return to th
 If the PC’s IP changes, use **Devices → Edit address**. Android checks the saved certificate before saving the new numeric address/port, preserving pairing. Text and pasted video drafts remain until Windows acknowledges success; rejection/disconnect preserves them for review, without automatic replay.
 
 App connections close while backgrounded and reconnect on return. Commands are never replayed after reconnect. Revoke phones in Windows; Forget removes credentials from this phone only.
+
+## Typing on the contact plate
+
+Tap the keyboard glyph on the trackpad to type without leaving pointer control. The system keyboard supports native selection and dictation. Nothing goes to the PC until you tap the send arrow. Only a successful acknowledgement for that exact command clears its unchanged draft. Editing while a command is in flight keeps your new text. A rejected or disconnected send is never retried automatically. Changing computers discards the local draft; drafts are not saved to disk. The keypad control below the plate still opens Key Studio for PC keys and chords.
 
 ## Visual direction
 

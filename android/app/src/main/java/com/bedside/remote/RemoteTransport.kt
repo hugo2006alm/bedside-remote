@@ -47,11 +47,28 @@ class RemoteTransport(
     private val onAccepted: (String) -> Unit,
     private val onResult: (String, String, Boolean) -> Unit = { _, _, _ -> },
     private val onCatalog: ((AgentCatalog) -> Unit)? = null,
+    onFocus: ((ForegroundHint?) -> Unit)? = null,
 ) {
+    private val focus =
+        onFocus?.let { publish ->
+            ForegroundReader(
+                scope,
+                { app ->
+                    publish(
+                        app?.let { known -> computer?.deviceId?.let { ForegroundHint(it, known) } }
+                    )
+                },
+            )
+        }
+
+    fun setFocusVisible(visible: Boolean) {
+        focus?.visibility(visible)
+    }
+
     private var socket: WebSocket? = null
     private var client: OkHttpClient? = null
     private var retry: Job? = null
-    private var computer: PairedComputer? = null
+    @Volatile private var computer: PairedComputer? = null
     private var generation = 0L
     private var sequence = 0L
     private var failures = 0
@@ -338,11 +355,14 @@ class RemoteTransport(
                                             "Unsupported agent protocol"
                                         }
                                         when (envelope["type"]?.jsonPrimitive?.content) {
-                                            "state" ->
+                                            "state" -> {
                                                 onState(
                                                     WireJson.decodeFromString<RemoteState>(text)
                                                         .validate()
                                                 )
+                                                if (connected)
+                                                    focus?.attach { readFocus(http, target) }
+                                            }
                                             "ack" -> {
                                                 val ack =
                                                     WireJson.decodeFromString<Acknowledgement>(text)
@@ -443,6 +463,7 @@ class RemoteTransport(
     @Synchronized
     private fun lost(current: Long, revoked: Boolean, terminal: Boolean = false) {
         if (current != generation) return
+        focus?.reset()
         connected = false
         pending.forEach { (id, item) ->
             item.timeout.cancel()
@@ -472,7 +493,9 @@ class RemoteTransport(
     }
 
     @Synchronized
-    fun send(action: String, payload: JsonObject): String? {
+    fun send(action: String, payload: JsonObject, expectedDeviceId: String? = null): String? {
+        // Check the expected target under the same lock as the socket write.
+        if (expectedDeviceId != null && expectedDeviceId != computer?.deviceId) return null
         if (!connected) {
             onError("Connect to your computer first")
             return null
@@ -516,6 +539,7 @@ class RemoteTransport(
     @Synchronized
     fun disconnect() {
         ++generation
+        focus?.reset()
         computer = null
         connected = false
         retry?.cancel()

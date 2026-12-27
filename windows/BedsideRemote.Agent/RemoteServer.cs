@@ -31,6 +31,7 @@ public sealed class RemoteServer
     public event Action? DevicesChanged;
     public int ActiveConnections => clients.Count;
     internal Func<Guid, CancellationToken, Task>? AfterAcknowledgementSent { get; set; }
+    internal Func<ForegroundContext> ReadForeground { get; set; } = WindowsForeground.Read;
     public RemoteServer(Storage storage, Engine engine)
     {
         this.storage = storage; this.engine = engine;
@@ -65,15 +66,28 @@ public sealed class RemoteServer
         app.MapGet("/health", () => new { version = 1, name = Environment.MachineName });
         app.MapGet("/apps", async context =>
         {
-            var authorization = context.Request.Headers.Authorization.ToString();
-            lock (deviceLock)
-                if (!authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !devices.Any(device => PairingWindow.Matches(device, authorization[7..])))
-                { context.Response.StatusCode = 401; return; }
+            if (AuthenticatedDeviceId(context) == null) { context.Response.StatusCode = 401; return; }
             await context.Response.WriteAsJsonAsync(new { version = 1, controls = new[] { "drag", "desktopNavigation", "keyStudio" }, apps = engine.Apps.List() }, Protocol.Json, context.RequestAborted);
+        });
+        app.MapGet("/context/v1", async context =>
+        {
+            var deviceId = AuthenticatedDeviceId(context);
+            if (deviceId == null) { context.Response.StatusCode = 401; return; }
+            var observation = ReadForeground();
+            // The paired device may have been revoked during native sampling.
+            lock (deviceLock)
+                if (!devices.Any(d => d.DeviceId == deviceId)) { context.Response.StatusCode = 401; return; }
+            await context.Response.WriteAsJsonAsync(observation, Protocol.Json, context.RequestAborted);
         });
         app.MapPost("/pair", PairAsync);
         app.MapGet("/ws", ConnectAsync);
         await app.StartAsync(token);
+    }
+    private string? AuthenticatedDeviceId(HttpContext context)
+    {
+        var auth = context.Request.Headers.Authorization.ToString();
+        if (!auth.StartsWith("Bearer ", StringComparison.Ordinal)) return null;
+        lock (deviceLock) return devices.Find(d => PairingWindow.Matches(d, auth[7..]))?.DeviceId;
     }
     public Task StopAsync() { lock (lifecycleLock) return stopTask ??= StopCoreAsync(); }
     private async Task StopCoreAsync()

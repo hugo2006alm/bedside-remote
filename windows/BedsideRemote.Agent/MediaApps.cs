@@ -5,7 +5,7 @@ using Microsoft.Win32;
 namespace BedsideRemote.Agent;
 
 public sealed record MediaApp(string AppId, string Name, string Kind);
-public sealed class MediaApps(Action<ProcessStartInfo>? start = null)
+public sealed class MediaApps(Action<ProcessStartInfo>? start = null, Func<IEnumerable<string>>? storeIds = null)
 {
     private readonly object sync = new();
     private readonly Dictionary<string, (MediaApp App, string Target)> available = [];
@@ -47,26 +47,49 @@ public sealed class MediaApps(Action<ProcessStartInfo>? start = null)
             if (Path.IsPathFullyQualified(path) && Path.GetFileName(path).Equals(executable, StringComparison.OrdinalIgnoreCase)) Find(id, name, path);
         }
     }
+    internal const string NetflixCurrent = "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App";
+    internal const string NetflixLegacy = "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix";
+    internal const string SpotifyStore = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+
     private void ReadStoreApps()
+    {
+        bool current = false, legacy = false, spotify = false;
+        try
+        {
+            foreach (var id in storeIds?.Invoke() ?? EnumerateStoreIds())
+            {
+                // Don't retain or return the user's inventory. Only exact, known
+                // identities may replace the fixed web fallback or become targets.
+                switch (id)
+                {
+                    case NetflixCurrent: current = true; break;
+                    case NetflixLegacy: legacy = true; break;
+                    case SpotifyStore: spotify = true; break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or InvalidOperationException) { }
+        var netflix = current ? NetflixCurrent : legacy ? NetflixLegacy : null;
+        if (netflix != null) Add("netflix", "Netflix", @"shell:AppsFolder\" + netflix);
+        if (spotify) Add("spotify", "Spotify", @"shell:AppsFolder\" + SpotifyStore);
+    }
+
+    private static IEnumerable<string> EnumerateStoreIds()
     {
         object? shell = null;
         try
         {
             var type = Type.GetTypeFromProgID("Shell.Application");
-            if (type == null) return;
+            if (type == null) yield break;
             shell = Activator.CreateInstance(type);
             dynamic folder = ((dynamic)shell!).NameSpace("shell:AppsFolder");
-            if (folder == null) return;
+            if (folder == null) yield break;
             foreach (dynamic item in folder.Items())
-            {
-                string id = item.Path;
-                if (id == "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix") Add("netflix", "Netflix", "shell:AppsFolder\\" + id);
-                if (id == "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify") Add("spotify", "Spotify", "shell:AppsFolder\\" + id);
-            }
+                if (item.Path is string id) yield return id;
         }
-        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or InvalidOperationException) { }
         finally { if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell); }
     }
+
     public void Launch(string id)
     {
         _ = List();

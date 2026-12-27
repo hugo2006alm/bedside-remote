@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct BedsideApp: App {
     @State private var model = RemoteModel()
-    @AppStorage("theme") private var theme = "system"
+    @AppStorage("theme") private var theme = "dark"
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -33,6 +33,9 @@ struct RootView: View {
                     .navigationTitle("Bedside Remote")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
+                        if model.computers.isEmpty {
+                            ToolbarItem(placement: .topBarLeading) { GuideLauncher(firstUse: true) }
+                        }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Settings", systemImage: "gearshape") { settings = true }
                                 .accessibilityIdentifier("remote-settings")
@@ -110,10 +113,12 @@ private struct RemoteView: View {
     let devices: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scenePhase) private var phase
+    @AppStorage("invertVerticalScroll") private var invertVerticalScroll = false
     @AppStorage("sensitivity") private var sensitivity = 1.5
     @AppStorage("haptics") private var haptics = false
     @State private var sheet: Sheet?
-    @State private var textDraft = ""
+    @State private var draft = DeskDraft()
+    @State private var editingInline = false
 
     private enum Sheet: String, Identifiable {
         case keyboard, windows, playback
@@ -122,28 +127,27 @@ private struct RemoteView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let padTarget = TrackpadTarget(deviceID: model.selectedID)
             let compact = proxy.size.height < 500 || textSize.isAccessibilitySize
             VStack(alignment: .leading, spacing: 12) {
                 if !compact {
                     deskHeader
                     RemoteNotice(model: model)
                 }
-                ZStack(alignment: .bottomLeading) {
-                    Desk.ink
-                    Platter(connected: model.connected)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Touchpad").font(.system(.title, design: .serif))
-                        Text(model.connected ? "Slide to move · Tap to click" : model.computers.isEmpty ? "Pair a computer to start" : "Connect to use the touchpad")
-                            .font(.footnote.weight(.medium)).foregroundStyle(Desk.signal)
-                    }.padding(18).accessibilityHidden(true).allowsHitTesting(false)
+                ContactPlate(connected: model.connected, computerName: model.current?.name,
+                             sending: model.pendingActions.contains("input.text"),
+                             canSend: model.connected && draft.ticket(for: model.selectedID) != nil,
+                             padHeight: compact || editingInline ? max(90, min(148, proxy.size.height * 0.35)) :
+                                 max(174, min(390, proxy.size.height * (model.snapshot?.playback == nil ? 0.48 : 0.32))),
+                             editing: $editingInline, draft: draftBinding, send: submitDraft) {
                     Trackpad(enabled: model.connected && visible && sheet == nil && phase == .active, supportsDrag: model.supportsDrag,
-                             sensitivity: min(3, max(0.5, sensitivity)), haptics: haptics, deviceID: model.selectedID) {
+                             sensitivity: min(3, max(0.5, sensitivity)), invertVerticalScroll: invertVerticalScroll,
+                             haptics: haptics, deviceID: model.selectedID) {
+                        guard padTarget.matches(model.selectedID) else { return }
                         model.send($0, $1)
                     }
+                    .id(padTarget)
                 }
-                .foregroundStyle(Desk.pearl)
-                .frame(height: compact ? max(90, min(148, proxy.size.height * 0.35)) : max(174, min(390, proxy.size.height * (model.snapshot?.playback == nil ? 0.48 : 0.32))))
-                .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if compact {
@@ -153,7 +157,8 @@ private struct RemoteView: View {
                         touchBar
                         VStack(spacing: 0) {
                             HStack(spacing: 0) {
-                                icon("Keyboard", "keyboard") { sheet = .keyboard }
+                                icon("Key Studio", "command") { sheet = .keyboard }
+                                    .accessibilityIdentifier("Keyboard")
                                 icon("Escape", "escape") { model.send("input.key", ["key": "escape"]) }
                             }
                             Divider()
@@ -185,8 +190,13 @@ private struct RemoteView: View {
             .padding(.horizontal, 18).padding(.vertical, 8)
         }
         .background(Desk.paper)
-        .onChange(of: model.selectedID) { _, _ in textDraft = ""; sheet = nil }
-        .onChange(of: model.connected) { _, online in if !online { sheet = nil } }
+        .onChange(of: model.selectedID) { _, _ in draft.clear(); editingInline = false; sheet = nil }
+        .onChange(of: model.connected) { _, online in if !online { editingInline = false; sheet = nil } }
+        .onChange(of: sheet?.id) { _, value in if value != nil { editingInline = false } }
+        .onChange(of: visible) { _, shown in if !shown { editingInline = false } }
+        .onChange(of: phase) { _, value in if value != .active { editingInline = false } }
+        .onChange(of: visible && phase == .active && sheet == nil, initial: true) { _, shown in model.setDeskVisible(shown) }
+        .onDisappear { model.setDeskVisible(false) }
         .sheet(item: $sheet) { value in
             NavigationStack {
                 Group {
@@ -207,13 +217,19 @@ private struct RemoteView: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         return layout {
             VStack(alignment: .leading, spacing: 4) {
-                Text("The listening desk").font(.system(.title2, design: .serif).weight(.medium))
+                Text("Touchpad").font(.system(.title, design: .default).weight(.bold))
                     .accessibilityAddTraits(.isHeader)
                 if let computer = model.current {
-                    Label(computer.name, systemImage: model.connected ? "checkmark.circle.fill" : "desktopcomputer")
-                        .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
-                        .accessibilityValue(model.connected ? "Connected" : "Disconnected")
-                        .accessibilityIdentifier("remote-computer")
+                    HStack(spacing: 6) {
+                        Label(computer.name, systemImage: model.connected ? "checkmark.circle.fill" : "desktopcomputer")
+                            .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                            .accessibilityValue(model.connected ? "Connected" : "Disconnected")
+                            .accessibilityIdentifier("remote-computer")
+                        if model.foregroundApp == .spotify {
+                            Label("Spotify", systemImage: "music.note").font(.caption).lineLimit(1)
+                                .accessibilityLabel("Spotify in focus").accessibilityIdentifier("remote-foreground")
+                        }
+                    }
                 } else {
                     Text(model.checkingComputers ? "Checking paired computers…" : model.computers.isEmpty ? "No computer paired" : "No computer selected")
                 }
@@ -286,13 +302,30 @@ private struct RemoteView: View {
         .accessibilityIdentifier("touch-bar-\(command)")
     }
 
+    private var draftBinding: Binding<String> {
+        // Capture the PC represented by this field, not whatever is selected when IME events arrive.
+        let device = model.selectedID
+        return Binding(get: { draft.text }, set: { value in
+            guard model.connected, device == model.selectedID else { return }
+            draft.edit(value, on: device)
+        })
+    }
+
+    private func submitDraft() {
+        guard visible, phase == .active, model.connected,
+              !model.pendingActions.contains("input.text"),
+              let ticket = draft.ticket(for: model.selectedID) else { return }
+        // RemoteModel enqueues immediately on the main actor. Only the matching ACK invokes this
+        // closure; a change of connection generation cancels the pending callback without replay.
+        model.send("input.text", ["text": ticket.text]) {
+            draft.accept(ticket, selected: model.selectedID)
+        }
+    }
+
     private var keyboard: some View {
         let extended = model.catalog?.controls.contains("keyStudio") == true
         return KeyStudio(extended: extended, connected: model.connected,
-                         sending: model.pendingActions.contains("input.text"), feedback: model.message, draft: $textDraft) {
-            let sent = textDraft
-            model.send("input.text", ["text": sent]) { if textDraft == sent { textDraft = "" } }
-        } stroke: { key, modifiers in
+                         sending: model.pendingActions.contains("input.text"), feedback: model.message, draft: draftBinding, sendText: submitDraft) { key, modifiers in
             if extended {
                 model.send("input.keystroke", ["key": key, "modifiers": modifiers])
             } else if KeyBank.legacy.contains(key), modifiers.isEmpty {

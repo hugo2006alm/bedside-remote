@@ -33,19 +33,24 @@ data class AppState(
     val pairing: Boolean = false,
     val sharedUrl: String? = null,
     val haptics: Boolean = false,
+    val invertVerticalScroll: Boolean = false,
     val reducedMotion: Boolean = false,
     val lightTheme: Boolean = false,
     val sensitivity: Float = 1.5f,
     val textPending: Boolean = false,
-    val textAccepted: Long = 0,
+    val acceptedTextId: String? = null,
     val videoPending: Boolean = false,
     val videoAccepted: Long = 0,
     val videoAcceptedUrl: String? = null,
+    val foregroundHint: ForegroundHint? = null,
     val endpointSaving: Boolean = false,
     val dragRejected: Long = 0,
 ) {
     val connected: Boolean
         get() = status == ConnectionStatus.CONNECTED
+
+    val foregroundApp: DeskFocus?
+        get() = foregroundHint?.forSelected(selectedId)
 
     val selected: PairedComputer?
         get() = computers.firstOrNull { it.deviceId == selectedId }
@@ -74,18 +79,19 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             },
+            onFocus = { hint -> mutableState.update { it.copy(foregroundHint = hint) } },
             onState = { remote -> mutableState.update { it.copy(remote = remote) } },
             onCatalog = { catalog -> mutableState.update { it.copy(catalog = catalog) } },
             onError = { error -> mutableState.update { it.copy(error = error) } },
             onAccepted = {},
-            onResult = { _, action, ok ->
+            onResult = { id, action, ok ->
                 mutableState.update {
                     when (action) {
                         "input.drag" -> if (ok) it else it.copy(dragRejected = it.dragRejected + 1)
                         "input.text" ->
                             it.copy(
                                 textPending = false,
-                                textAccepted = it.textAccepted + if (ok) 1 else 0,
+                                acceptedTextId = if (ok) id else it.acceptedTextId,
                             )
                         "youtube.enqueue" ->
                             it.copy(
@@ -120,6 +126,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             computers = devices,
                             haptics = store.haptics,
+                            invertVerticalScroll = store.invertVerticalScroll,
                             reducedMotion = store.reducedMotion,
                             lightTheme = store.lightTheme,
                             sensitivity = store.sensitivity,
@@ -334,6 +341,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             }
     }
 
+    fun setFocusVisible(visible: Boolean) = transport.setFocusVisible(visible)
+
     fun cancelPairing() {
         pairingJob?.cancel()
         mutableState.update { it.copy(pairing = false, notice = null) }
@@ -364,6 +373,15 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun command(action: String, vararg fields: Pair<String, JsonPrimitive>) =
         transport.send(action, JsonObject(mapOf(*fields)))
+
+    private fun padCommand(
+        device: String?,
+        action: String,
+        vararg fields: Pair<String, JsonPrimitive>,
+    ) {
+        if (device == null || mutableState.value.selectedId != device) return
+        transport.send(action, JsonObject(mapOf(*fields)), expectedDeviceId = device)
+    }
 
     fun stroke(key: String, modifiers: List<String>) {
         if ("keyStudio" !in mutableState.value.catalog.controls) return
@@ -402,9 +420,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         command("app.launch", "appId" to JsonPrimitive(appId))
     }
 
-    fun drag(phase: String, dx: Float, dy: Float) {
+    fun drag(device: String?, phase: String, dx: Float, dy: Float) {
         if ("drag" !in mutableState.value.catalog.controls) return
-        command(
+        padCommand(
+            device,
             "input.drag",
             "phase" to JsonPrimitive(phase),
             "dx" to JsonPrimitive((dx * mutableState.value.sensitivity).coerceIn(-1000f, 1000f)),
@@ -434,32 +453,50 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         command("browser.select", "sessionId" to JsonPrimitive(id))
     }
 
-    fun text(value: String) {
-        if (value.isEmpty() || mutableState.value.textPending) return
+    fun textForComputer(expectedDeviceId: String, value: String): String? {
+        val state = mutableState.value
+        if (
+            !state.connected ||
+                state.selectedId != expectedDeviceId ||
+                value.isEmpty() ||
+                state.textPending
+        )
+            return null
         if (value.length > 4096) {
-            showError("Send up to 4096 characters at a time")
-            return
+            showError("Send up to 4096 UTF-16 units at a time")
+            return null
         }
         mutableState.update { it.copy(textPending = true) }
-        if (command("input.text", "text" to JsonPrimitive(value)) == null)
-            mutableState.update { it.copy(textPending = false) }
+        val id =
+            transport.send(
+                "input.text",
+                JsonObject(mapOf("text" to JsonPrimitive(value))),
+                expectedDeviceId,
+            )
+        if (id == null) mutableState.update { it.copy(textPending = false) }
+        return id
     }
 
-    fun pointer(dx: Float, dy: Float) {
-        command(
+    fun pointer(device: String?, dx: Float, dy: Float) {
+        padCommand(
+            device,
             "input.pointer",
             "dx" to JsonPrimitive((dx * mutableState.value.sensitivity).coerceIn(-1000f, 1000f)),
             "dy" to JsonPrimitive((dy * mutableState.value.sensitivity).coerceIn(-1000f, 1000f)),
         )
     }
 
-    fun click(right: Boolean = false) {
-        command("input.click", "button" to JsonPrimitive(if (right) "right" else "left"))
+    fun click(device: String?, right: Boolean) {
+        padCommand(device, "input.click", "button" to JsonPrimitive(if (right) "right" else "left"))
     }
 
-    fun scroll(delta: Int) {
+    fun scroll(device: String?, delta: Int) {
         if (delta != 0)
-            command("input.scroll", "delta" to JsonPrimitive(delta.coerceIn(-1200, 1200)))
+            padCommand(
+                device,
+                "input.scroll",
+                "delta" to JsonPrimitive(delta.coerceIn(-1200, 1200)),
+            )
     }
 
     fun enqueue(url: String, mode: String) {
@@ -497,6 +534,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     fun haptics(value: Boolean) {
         store.haptics = value
         mutableState.update { it.copy(haptics = value) }
+    }
+
+    fun invertVerticalScroll(value: Boolean) {
+        store.invertVerticalScroll = value
+        mutableState.update { it.copy(invertVerticalScroll = value) }
     }
 
     fun reducedMotion(value: Boolean) {

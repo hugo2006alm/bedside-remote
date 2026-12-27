@@ -8,6 +8,7 @@ final class RemoteModel {
     private(set) var computers: [Computer] = []
     private(set) var snapshot: Snapshot?
     private(set) var catalog: Catalog?
+    private(set) var foregroundApp: DeskFocus?
     private(set) var connected = false
     private(set) var pairing = false
     private(set) var selectedID: String?
@@ -18,6 +19,9 @@ final class RemoteModel {
     private(set) var pendingActions: Set<String> = []
 
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var deskVisible = false
+    @ObservationIgnored private var focusTask: Task<Void, Never>?
+    @ObservationIgnored private var focusLease = UUID()
     @ObservationIgnored private var connection: Task<Void, Never>?
     @ObservationIgnored private var computerCheck: Task<Void, Never>?
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
@@ -331,6 +335,7 @@ final class RemoteModel {
                 snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
                 if !connected { message = nil }
                 connected = true
+                startFocusIfNeeded()
                 connectionFailed = false
             case "ack":
                 guard Set(fields.keys).isSubset(of: ["version", "type", "id", "ok", "error"]) else { throw RemoteError.invalidResponse }
@@ -341,8 +346,54 @@ final class RemoteModel {
         }
     }
 
+    func setDeskVisible(_ visible: Bool) {
+        guard deskVisible != visible else { return }
+        deskVisible = visible
+        if visible { startFocusIfNeeded() } else { stopFocus() }
+    }
+
+    private func stopFocus() {
+        focusLease = UUID()
+        focusTask?.cancel()
+        focusTask = nil
+        foregroundApp = nil
+    }
+
+    private func startFocusIfNeeded() {
+        guard !isPreview, active, connected, deskVisible, focusTask == nil, let computer = current else { return }
+        let lease = focusLease
+        let connectionID = generation
+        focusTask = Task { [weak self] in
+            let session = PinnedDelegate.session(pin: computer.pin, resourceTimeout: 3)
+            defer { session.invalidateAndCancel() }
+            var req = URLRequest(url: computer.endpoint.url("https", "/context/v1"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+            req.setValue("Bearer \(computer.token)", forHTTPHeaderField: "Authorization")
+            await FocusRead.poll(read: {
+                let (bytes, response) = try await session.bytes(for: req)
+                defer { bytes.task.cancel() }
+                guard let http = response as? HTTPURLResponse else { return .retry }
+                if http.statusCode != 200 { return FocusRead.decode(Data(), status: http.statusCode) }
+                guard response.expectedContentLength <= 4096 else { return .retry }
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < 4096 else { return .retry }
+                    data.append(byte)
+                }
+                return FocusRead.decode(data, status: http.statusCode)
+            }, valid: {
+                guard let self else { return false }
+                return self.focusLease == lease && self.generation == connectionID &&
+                    self.deskVisible && self.active && self.connected && self.selectedID == computer.id
+            }, publish: { [weak self] value in
+                if self?.foregroundApp != value { self?.foregroundApp = value }
+            })
+        }
+    }
+
     private func disconnect() {
         generation = UUID()
+        stopFocus()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         connected = false
