@@ -61,7 +61,7 @@ The [Code signing policy](code-signing.md) contains the prepared application, XM
 
 ## Artifacts and incomplete releases
 
-The official Edge Add-ons companion is published as [unlisted v0.6.1](https://microsoftedge.microsoft.com/addons/detail/njonmppkkahpicnhbalebjbfngjfbcli); normal Setup opens this listing for browser approval. Its Microsoft-assigned ID differs from the contributor identity. The release-specific Edge artifact remains a separate unpacked development ZIP with `edge-signing.json` reporting unsigned, distinct from Store distribution. Do not mark later ZIPs or versions signed merely because v0.6.1 is live. Stable validation still requires the separate distribution signatures and physical validation.
+The official Edge Add-ons companion is published at the [unlisted listing](https://microsoftedge.microsoft.com/addons/detail/njonmppkkahpicnhbalebjbfngjfbcli); normal Setup opens this listing for browser approval. Microsoft confirmed publication of Store version 0.6.3 on 2026-12-26. Its Microsoft-assigned ID differs from the contributor identity. The release-specific Edge artifact remains a separate unpacked development ZIP with `edge-signing.json` reporting unsigned, distinct from Store distribution. Do not mark later ZIPs or versions signed merely because Store version 0.6.3 is published, or assume the installed PWA profile is already running that version. Stable validation still requires the separate distribution signatures and physical validation.
 
 With configured signatures, releases contain `bedside-remote-android-vX.Y.Z.apk`, `bedside-remote-windows-x64-vX.Y.Z-setup.exe` and `bedside-remote-extension-vX.Y.Z.xpi`, plus extension source, signing reports, a compatibility/validation manifest and SHA-256 checksums.
 
