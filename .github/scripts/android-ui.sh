@@ -8,6 +8,12 @@ test_status=$?
 
 output="$GITHUB_WORKSPACE/artifacts/android-ui"
 mkdir -p "$output"
+if (( test_status != 0 )); then
+  # Capture focus before uninstalling the test app or clearing the device log.
+  # Diagnostics must never replace the instrumentation result.
+  adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=|mObscuringWindow=' > "$output/instrumentation-focus.txt" ||
+    echo 'Window focus evidence unavailable.' >&2
+fi
 # Exercise the exact packaged APK, including release signing and shrinking when
 # configured, rather than substituting the debug instrumentation target.
 mapfile -t apks < <(find "$GITHUB_WORKSPACE/artifacts/android-package" -maxdepth 1 -name '*.apk')
