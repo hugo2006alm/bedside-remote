@@ -59,7 +59,7 @@ For these items, “planned” refers to investigation, not a delivery commitmen
 
 - **P1 — open development dependency advisory:** update the pinned web-ext dependency when upstream supplies a compatible node-forge fix; dependencies: upstream patched release; acceptance: advisory absent and lint/package/signing checks pass; status: planned. [Current assessment](security.md#open-development-dependency-advisory).
 
-- **P1 Android UI reliability (#57):** in development. Use the API 35 AOSP emulator to isolate launcher interference; require focus, command and distribution checks without dismissing system dialogs.
+- **P1 Android UI reliability (#57):** in development. Use the API 35 AOSP emulator with a bounded Home-focus readiness gate before instrumentation, avoiding the premature startup key event; retain command, focus and distribution checks without dismissing system error dialogs. Hosted validation pending.
 
 - **Relative future-work priorities:** P1 high, P2 medium, P3 low. None blocks the first release.
 - **Allowed statuses:** planned, in development, completed, discarded.
