@@ -52,6 +52,8 @@ Revoke a phone in the Windows device list to terminate access. Removing a saved 
 
 ## Build and test
 
+**Testing a pull request?** Download only the `qa-<component>-pr-<number>-<head SHA>` packages from successful checks for the same PR revision. The SHA identifies the submitted changes; CI builds the test merge with the base branch. These are not upgrades: filenames may contain older placeholder versions and builds may be unsigned. Use an isolated test device or profile, not your daily installation. For normal installations, use [Releases](https://github.com/hugo2006alm/bedside-remote/releases).
+
 Use JDK 17 + Android SDK 36, .NET SDK 10.0.402 (pinned in `global.json`) and Node.js 24. Gradle's wrapper verifies its distribution checksum. Installers use Inno Setup 6.7 or later. Component READMEs provide details.
 
 ```powershell
