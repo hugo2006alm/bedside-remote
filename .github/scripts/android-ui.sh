@@ -13,6 +13,8 @@ if (( test_status != 0 )); then
   # Diagnostics must never replace the instrumentation result.
   adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=|mObscuringWindow=' > "$output/instrumentation-focus.txt" ||
     echo 'Window focus evidence unavailable.' >&2
+  bash "$(dirname "$0")/android-anr-evidence.sh" "$output" ||
+    echo 'Additional ANR evidence unavailable or incomplete.' >&2
 fi
 # Exercise the exact packaged APK, including release signing and shrinking when
 # configured, rather than substituting the debug instrumentation target.
