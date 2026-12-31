@@ -121,7 +121,9 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          # AOSP keeps API 35 and the Pixel profile without the Google Pixel
+          # Launcher ANR that stole input focus in run 52838759959.
+          target: default
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
