@@ -6,6 +6,18 @@ using BedsideRemote.Core;
 
 var passed = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); passed++; }
+Check(VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Play) == 46
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Pause) == 47
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.TogglePlayPause) == 14
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Previous) == 12
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Next) == 11
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Stop) == 13,
+    "VLC source-backed transport plan maps only verified semantic candidates");
+Check(Enum.GetNames<VlcTransportAction>().Length == 6
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)(-1)) == null
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)49) == null
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)50) == null,
+    "Undefined and raw fast-forward/rewind values do not become planned actions; seek is not supported");
 void Reject(Action action, string message)
 {
     try { action(); } catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidDataException) { passed++; return; }
