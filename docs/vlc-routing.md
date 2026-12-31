@@ -10,6 +10,10 @@ The handler is specific to the Qt main window, not every VLC interface or window
 
 The [NSIS installer](https://github.com/videolan/vlc/blob/578d28f6c9f2379164516e689418f92ac74a3445/extras/package/win32/NSIS/vlc.win32.nsi.in) writes the machine App Paths entry for vlc.exe to its installed location. That registration can help investigate a non-default installation; it cannot establish a trusted executable or playback session. Neither a filename nor a registered path authorizes execution. No new registry probe or launch fallback is included.
 
+## Offline continuity fixture
+
+VlcTargetGuard captures one known intent for a single verified foreground Qt main window. The next check consumes it even on failure. A strictly newer local observation must match every identity and evidence field; use a common monotonic clock and a provisional 250 ms budget from selection. Local observers must rotate the window lifetime on handle reuse and the focus epoch on any interruption, observer reset or ambiguity, and must invalidate playback identity on a media change. Unknown identity means no selection. No observer exists yet: synthetic evidence checks continuity only, not executable trust, playback capability, delivery or the race between observation and dispatch. Never serialize the evidence or use this result alone to send input.
+
 ## Required admission before enabling any native route
 
 - Verify an official installed binary and supported version/interface. Independently validate a trusted publisher and exact process image, not just the executable name or window title.
