@@ -44,7 +44,7 @@ jobs:
           bash ios/build.sh --package-only
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.release_artifact && 'release-ios' || 'ios-sideload' }}
+          name: ${{ github.event_name == 'pull_request' && format('qa-ios-pr-{0}-{1}', github.event.number, github.event.pull_request.head.sha) || inputs.release_artifact && 'release-ios' || 'ios-sideload' }}
           path: artifacts/bedside-remote-ios-*
           if-no-files-found: error
           retention-days: 14
