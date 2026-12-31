@@ -63,7 +63,7 @@ jobs:
           printf '{"component":"edge","signed":false,"reason":"This versioned artifact is an unpacked Edge development package; the official Store listing is independently published."}\n' > ../artifacts/edge-signing.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-extension
+          name: ${{ github.event_name == 'pull_request' && format('qa-extension-pr-{0}-{1}', github.event.number, github.event.pull_request.head.sha) || 'release-extension' }}
           path: artifacts/*
           if-no-files-found: error
           retention-days: 7
