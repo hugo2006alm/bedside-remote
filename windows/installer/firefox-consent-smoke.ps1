@@ -23,6 +23,15 @@ public static class BedsideConsentPointer {
     }
 }
 "@
+function Test-TransientBrowserAutomationError([Exception]$Exception) {
+    # Gecko can discard its accessible tree while startup windows are replaced.
+    # PowerShell wraps the COM failure in a MethodInvocationException.
+    for ($cause = $Exception; $cause; $cause = $cause.InnerException) {
+        if ($cause.GetType().FullName -eq 'System.Windows.Automation.ElementNotAvailableException') { return $true }
+        if ($cause -is [System.Runtime.InteropServices.COMException] -and $cause.HResult -eq -2147220995) { return $true } # CO_E_OBJNOTCONNECTED
+    }
+    return $false
+}
 function Test-VisibleBrowserControl($Element) {
     try {
         $bounds = $Element.Current.BoundingRectangle
@@ -106,9 +115,16 @@ try {
     $sourceApproved = $false
     $diagnostic = [System.Collections.Generic.List[string]]::new()
     do {
-        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-            [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition
-        )
+        try {
+            $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+                [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition
+            )
+        } catch {
+            if (-not (Test-TransientBrowserAutomationError $_.Exception)) { throw }
+            Write-Output "$Browser accessibility tree disconnected; reacquiring top-level windows."
+            Start-Sleep -Milliseconds 300
+            continue
+        }
         $owners = @(Get-CimInstance Win32_Process -Filter "Name='$exeName'" |
             Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($profile.FullName, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
             ForEach-Object { [int]$_.ProcessId })
@@ -124,9 +140,16 @@ try {
             try {
                 if ($window.Current.ProcessId -notin $owners) { continue }
                 foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $element }
-            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+            } catch {
+                if (-not (Test-TransientBrowserAutomationError $_.Exception)) { throw }
+                Write-Output "$Browser accessibility subtree disconnected; polling fresh windows."
+            }
         })
-        $labels = @($elements | ForEach-Object { try { $_.Current.Name } catch [System.Windows.Automation.ElementNotAvailableException] {} })
+        $labels = @($elements | ForEach-Object {
+            try { $_.Current.Name } catch {
+                if (-not (Test-TransientBrowserAutomationError $_.Exception)) { throw }
+            }
+        })
         if ($Browser -eq 'Firefox' -and -not $firstRunAcknowledged -and ($labels -contains 'Welcome to Firefox')) {
             $continue = $elements | Where-Object { try { $_.Current.Name -ceq 'Continue' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } catch { $false } } | Select-Object -First 1
             if ($continue -and (Test-VisibleBrowserControl $continue)) {
