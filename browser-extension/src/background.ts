@@ -17,6 +17,7 @@ const invalidationRequests = new Map<number, string>();
 // A removed selected tab must await an explicit browser activation/selection;
 // it cannot lend its route to any arbitrary remaining compatible tab.
 const awaitActivation = -1;
+const stepProbeTimeoutMs = 1000;
 const native = new NativeLink(message => {
   const epoch = native.guardedEpoch;
   const peer = native.connectionGeneration;
@@ -122,14 +123,14 @@ function forget(tabId: number) {
   }
   publish();
 }
-async function probeStep(tabId: number, instance: string, epoch: string, routeId: string, url?: string, bound = 0): Promise<string | undefined> {
+async function probeStep(tabId: number, instance: string, epoch: string, routeId: string, url?: string): Promise<string | undefined> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const currentUrl = url ?? (await browser.tabs.get(tabId)).url;
     const request = browser.tabs.sendMessage(tabId, { type: 'player.stepIdentity', epoch, routeId }, { frameId: 0 });
-    const proof: unknown = bound ? await Promise.race([request, new Promise(resolve => {
-      timeout = setTimeout(() => resolve(undefined), bound);
-    })]) : await request;
+    const proof: unknown = await Promise.race([request, new Promise(resolve => {
+      timeout = setTimeout(() => resolve(undefined), stepProbeTimeoutMs);
+    })]);
     if (object(proof) && onlyKeys(proof, ['instance', 'url', 'epoch', 'routeId', 'ready', 'stepRouteId']) &&
         proof.ready === true && proof.instance === instance && proof.url === currentUrl &&
         proof.epoch === epoch && proof.routeId === routeId && isRouteId(proof.stepRouteId) && proof.stepRouteId !== routeId &&
@@ -163,7 +164,7 @@ async function execute(command: NativeCommand, epoch: string | undefined, peer: 
       if (!native.stepOffered || epoch !== native.guardedEpoch || activeTabId !== command.tabId ||
           pendingActiveTabId !== undefined || !current || current.instance !== target.instance ||
           current.routeId !== target.routeId || current.stepRouteId !== command.expectedRouteId ||
-          await probeStep(command.tabId, current.instance, current.epoch!, current.routeId!, undefined, 1000) !== command.expectedRouteId ||
+          await probeStep(command.tabId, current.instance, current.epoch!, current.routeId!) !== command.expectedRouteId ||
           !native.stepOffered || epoch !== native.guardedEpoch || activeTabId !== command.tabId ||
           pendingActiveTabId !== undefined || tabs.get(command.tabId)?.stepRouteId !== command.expectedRouteId)
         throw new Error('The selected relative target changed before acknowledgement.');
@@ -279,6 +280,7 @@ listen((message: unknown, sender) => {
       if (native.stepOffered && routed && epoch === native.guardedEpoch && state.platform === 'netflix' && state.duration > 0 && state.capabilities.includes('seek')) {
         // Old content remains ordinary-only. Probe the current document for
         // the distinct readiness generation, never infer from playback.
+        // Bound the optional probe so stalled content cannot withhold ordinary controls.
         stepRouteId = await probeStep(tabId, instance, epoch!, routeId!, tab.url);
         if ((await browser.tabs.get(tabId)).url !== tab.url) return { ok: false };
       }

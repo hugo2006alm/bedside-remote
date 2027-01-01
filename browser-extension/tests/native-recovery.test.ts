@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { webcrypto } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 async function fixture() {
   let now = 0, nextTimer = 0, activePorts = 0, peakPorts = 0, failConnections = 0;
@@ -39,7 +40,7 @@ async function fixture() {
     clearTimeout(id: number) { timers.delete(id); }
   };
   const bundle = await build({ stdin: { contents: "import { NativeLink } from './native'; globalThis.NativeLink=NativeLink;",
-    resolveDir: new URL('../src/', import.meta.url).pathname, loader: 'ts' }, bundle: true, write: false, format: 'iife', target: 'es2022' });
+    resolveDir: fileURLToPath(new URL('../src/', import.meta.url)), loader: 'ts' }, bundle: true, write: false, format: 'iife', target: 'es2022' });
   runInNewContext(bundle.outputFiles[0]!.text, globals);
   const NativeLink = (globals as unknown as {NativeLink: new (receive: (value: unknown) => void, changed: () => void) => {
     connect(): void; reconnect(): void; send(value: unknown): void; connected: boolean; connecting: boolean; lastError: string;

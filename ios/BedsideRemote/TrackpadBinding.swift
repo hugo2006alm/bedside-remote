@@ -27,8 +27,17 @@ struct TrackpadWheel {
 struct TrackpadContacts<Touch: Hashable> {
     private(set) var active: Set<Touch> = []
 
+    // A second finger can release the drag before the last touch lifts.
+    // Keep the tap consumed until the next independent contact sequence.
+    private(set) var beganDrag = false
+
+    mutating func consumeDrag() {
+        if !active.isEmpty { beganDrag = true }
+    }
+
     mutating func begin(_ touches: Set<Touch>) -> Bool {
         let first = active.isEmpty
+        if first { beganDrag = false }
         active.formUnion(touches)
         return first
     }
