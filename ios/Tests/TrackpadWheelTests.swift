@@ -2,6 +2,31 @@ import XCTest
 @testable import BedsideRemote
 
 final class TrackpadWheelTests: XCTestCase {
+    func testInterruptedDragStaysConsumedUntilFreshContact() {
+        for firstLift in [1, 2] {
+            var contacts = TrackpadContacts<Int>()
+            XCTAssertTrue(contacts.begin([1]))
+            contacts.consumeDrag()
+            XCTAssertFalse(contacts.begin([2]))
+            XCTAssertFalse(contacts.end([firstLift]))
+            XCTAssertTrue(contacts.end([3 - firstLift]))
+            XCTAssertTrue(contacts.beganDrag)
+            XCTAssertTrue(contacts.begin([3, 4]))
+            XCTAssertTrue(contacts.end([3, 4]))
+            XCTAssertFalse(contacts.beganDrag)
+        }
+    }
+
+    func testCancelledDragDoesNotConsumeNextTap() {
+        var contacts = TrackpadContacts<Int>()
+        XCTAssertTrue(contacts.begin([1]))
+        contacts.consumeDrag()
+        contacts.cancel()
+        XCTAssertFalse(contacts.end([1]))
+        XCTAssertTrue(contacts.begin([2]))
+        XCTAssertFalse(contacts.beganDrag)
+    }
+
     func testCapturedPadCanNeverSendToNewOrUnselectedComputer() {
         let first = TrackpadTarget(deviceID: "first")
         XCTAssertTrue(first.matches("first"))
