@@ -31,6 +31,13 @@ export function validateRelease(directory, version, physicallyValidated, include
   }
   const complete = Object.values(signing).every(report => report.signed) && physicallyValidated && !includeIOS;
   if (parsed.channel === 'stable' && !complete) throw new Error('Stable release requires all distribution signatures and recorded physical validation');
+  // The publisher uploads artifacts/*, not just manifest entries. Check the
+  // complete input set before generating the manifest and global checksums.
+  const allowed = new Set([...expected, ...Object.keys(signing).map(name => name + '-signing.json')]);
+  if (includeIOS) allowed.add(iosArtifact + '.sha256');
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isFile() || !allowed.has(entry.name)) throw new Error('Unexpected release artifact');
+  }
   return { version, protocolVersion: 1, channel: parsed.channel, complete, physicallyValidated, signing, artifacts: expected,
     ...(includeIOS && { iosSideload: { artifact: iosArtifact, minimumOS: '17.0', architecture: 'arm64', signed: false } }) };
 }
