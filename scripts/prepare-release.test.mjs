@@ -73,3 +73,17 @@ test('iOS IPA is explicitly a prerelease sideload artifact', () => {
     assert.ok(manifest.artifacts.includes(file));
   } finally { rmSync(dir, { recursive: true }); }
 });
+
+test('rejects stale payloads before wildcard publication, allowing the matching IPA checksum', () => {
+  const version = '0.7.0-alpha.1';
+  const dir = fixture(version);
+  try {
+    const ipa = 'bedside-remote-ios-v0.7.0-alpha.1-arm64-sideload.ipa';
+    writeFileSync(join(dir, ipa), 'fixture');
+    writeFileSync(join(dir, ipa + '.sha256'), 'fixture');
+    assert.doesNotThrow(() => validateRelease(dir, version, false, true));
+    assert.throws(() => validateRelease(dir, version, false), /Unexpected release artifact/);
+    writeFileSync(join(dir, 'bedside-remote-windows-x64-v0.6.0-alpha.1-setup.exe'), 'stale');
+    assert.throws(() => validateRelease(dir, version, false, true), /Unexpected release artifact/);
+  } finally { rmSync(dir, { recursive: true }); }
+});
