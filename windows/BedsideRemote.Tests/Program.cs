@@ -6,6 +6,61 @@ using BedsideRemote.Core;
 
 var passed = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); passed++; }
+Check(VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Play) == 46
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Pause) == 47
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.TogglePlayPause) == 14
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Previous) == 12
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Next) == 11
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Stop) == 13,
+    "VLC source-backed transport plan maps only verified semantic candidates");
+Check(Enum.GetNames<VlcTransportAction>().Length == 6
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)(-1)) == null
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)49) == null
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)50) == null,
+    "Undefined and raw fast-forward/rewind values do not become planned actions; seek is not supported");
+{
+    const VlcTransportAction pauseVlc = VlcTransportAction.Pause;
+    var token = new Guid("10000000-0000-0000-0000-000000000001");
+    var other = new Guid("20000000-0000-0000-0000-000000000002");
+    var selectedVlc = new VlcObservation(token, token, 11, 12, 13, token, token, token,
+        true, true, 1, TimeSpan.FromSeconds(1));
+    var observed = selectedVlc with { ObservedAt = TimeSpan.FromMilliseconds(1200) };
+    var deadline = TimeSpan.FromMilliseconds(1250);
+    VlcTargetGuard CaptureVlc() => VlcTargetGuard.Capture(selectedVlc, pauseVlc)!;
+    var ticket = CaptureVlc();
+    Check(ticket.MatchesOnce(observed, pauseVlc, deadline) &&
+        !ticket.MatchesOnce(observed, pauseVlc, deadline), "VLC exact observation matches once");
+    Check(VlcTargetGuard.Capture(default, pauseVlc) == null &&
+        VlcTargetGuard.Capture(selectedVlc, (VlcTransportAction)49) == null,
+        "VLC cannot capture missing evidence or an unknown action");
+    foreach (var invalid in new[] {
+        observed with { TrustedVlcImage = false }, observed with { ForegroundQtMainWindow = false },
+        observed with { InstanceCount = 0 }, observed with { InstanceCount = 2 },
+        observed with { Computer = Guid.Empty }, observed with { Connection = Guid.Empty },
+        observed with { ProcessId = 0 }, observed with { ProcessStart = 0 },
+        observed with { Window = 0 }, observed with { WindowLifetime = Guid.Empty },
+        observed with { Playback = Guid.Empty }, observed with { FocusEpoch = Guid.Empty },
+        observed with { ObservedAt = TimeSpan.FromTicks(-1) }
+    })
+        Check(VlcTargetGuard.Capture(invalid, pauseVlc) == null, "VLC rejects incomplete selection");
+    foreach (var changed in new[] {
+        observed with { Computer = other }, observed with { Connection = other },
+        observed with { ProcessId = 14 }, observed with { ProcessStart = 15 },
+        observed with { Window = 16 }, observed with { WindowLifetime = other },
+        observed with { Playback = other }, observed with { FocusEpoch = other },
+        observed with { TrustedVlcImage = false }, observed with { ForegroundQtMainWindow = false },
+        observed with { InstanceCount = 2 }, selectedVlc,
+        observed with { ObservedAt = TimeSpan.Zero }, observed with { ObservedAt = deadline.Add(TimeSpan.FromTicks(1)) }
+    })
+    {
+        var attempt = CaptureVlc();
+        Check(!attempt.MatchesOnce(changed, pauseVlc, deadline) &&
+            !attempt.MatchesOnce(observed, pauseVlc, deadline), "VLC mismatch invalidates selection");
+    }
+    Check(!CaptureVlc().MatchesOnce(observed, VlcTransportAction.Play, deadline) &&
+        !CaptureVlc().MatchesOnce(observed, pauseVlc, deadline.Add(TimeSpan.FromTicks(1))),
+        "VLC rejects changed intent or expired selection");
+}
 void Reject(Action action, string message)
 {
     try { action(); } catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidDataException) { passed++; return; }
