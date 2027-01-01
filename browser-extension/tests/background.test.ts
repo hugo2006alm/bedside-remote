@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as deadlineTimer, clearTimeout as clearDeadlineTimer } from 'node:timers';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 
@@ -175,6 +176,7 @@ test('guarded route is offered only after feature negotiation and rejects active
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let hold: (() => void) | undefined;
   let delayCommand = false;
+  let stallStepProbe = false;
   const api = {
     runtime: {
       id: 'fixture', onMessage: runtimeMessage, getURL: (path: string) => 'moz-extension://fixture/' + path,
@@ -186,6 +188,7 @@ test('guarded route is offered only after feature negotiation and rejects active
       onActivated: activated, onUpdated: updated, onRemoved: removed,
       sendMessage: async (tabId: number, message: Record<string, unknown>) => {
         if (message.type === 'player.identity') return { ...identity.get(tabId), url: live.get(tabId)?.url };
+        if (message.type === 'player.stepIdentity' && stallStepProbe) return new Promise(() => {});
         if (message.type === 'player.stepIdentity') return stepCapable.has(tabId)
           ? { ...identity.get(tabId), url: live.get(tabId)?.url, ready: true, stepRouteId: stepCapable.get(tabId) } : undefined;
         if (message.type === 'player.snapshot') return { ok: true };
@@ -336,6 +339,27 @@ test('guarded route is offered only after feature negotiation and rejects active
     activated.emit({ tabId: 99 }); activated.emit({ tabId: 2 });
     assert.equal((await command('step-aba', 2, stepC, 'seekForward10'))?.ok, false, 'route retirement applies to relative steps too');
     assert.equal(playerCommands.length, count + 1);
+
+    // A non-responding optional probe must not block ordinary controls after a new route.
+    const healthyRoute = webcrypto.randomUUID();
+    stallStepProbe = true;
+    let cancelDeadline = () => {};
+    try {
+      const result = await Promise.race([
+        report(2, 'two', healthyRoute, newEpoch, 9),
+        new Promise<undefined>(resolve => {
+          const timer = deadlineTimer(() => resolve(undefined), 2000);
+          cancelDeadline = () => clearDeadlineTimer(timer);
+        })
+      ]);
+      assert.equal(result?.ok, true, 'ordinary state must publish despite a stalled relative-seek probe');
+    } finally { cancelDeadline(); }
+    assert.equal(stepState()?.routeId, healthyRoute);
+    assert.equal(stepState()?.stepReady, false);
+    assert.equal((await command('ordinary-after-stalled-probe', 2, healthyRoute))?.ok, true);
+    assert.equal((await command('step-after-stalled-probe', 2, stepC, 'seekForward10'))?.ok, false);
+    assert.equal(playerCommands.length, count + 2);
+
     await runtimeMessage.emit({ type: 'popup.reconnect' }, { id: api.runtime.id, url: api.runtime.getURL('popup.html') })[0];
     nativeMessage.emit({ version: 1, type: 'native.ready' });
     assert.equal(nativeOut.at(-1)?.type, 'browser.state');
