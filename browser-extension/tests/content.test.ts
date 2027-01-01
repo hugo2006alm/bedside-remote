@@ -588,3 +588,45 @@ test('queued YouTube content command is idempotent and fenced to the requested m
     assert.equal((await call()).ok, false, 'a retired document cannot replay the queued command');
   } finally { dom.window.close(); }
 });
+
+test('Netflix navigation refuses competing audio menus and recovers when one unique menu remains', async () => {
+  const dom = new JSDOM(
+    '<button id="outside">Outside</button><div data-uia="selector-audio-subtitle"><div class="track-list-container"><button id="language">English</button></div></div><div class="track-list-container" id="duplicate"><button id="other">French</button></div>',
+    { url: 'https://www.netflix.com/watch/12345', runScripts: 'outside-only' }
+  );
+  try {
+    const doc = dom.window.document;
+    for (const element of doc.querySelectorAll<HTMLElement>('*')) {
+      const rect = { left: 10, top: 10, right: 90, bottom: 50, width: 80, height: 40 };
+      Object.defineProperties(element, { getClientRects: { value: () => [rect] }, getBoundingClientRect: { value: () => rect } });
+    }
+    let listener!: (message: unknown) => Promise<{ ok: boolean; routeId?: string; error?: string }>;
+    Object.assign(dom.window, {
+      browser: { runtime: {
+        sendMessage: async () => ({ ok: true }),
+        onMessage: { addListener: (handler: typeof listener) => { listener = handler; } }
+      } },
+      setInterval: () => 1, clearInterval: () => {}
+    });
+    const bundle = await build({ entryPoints: ['src/content.ts'], bundle: true, write: false, format: 'iife', target: 'es2022' });
+    dom.window.eval(bundle.outputFiles[0]!.text);
+    await listener({ type: 'player.routeReset', epoch: '11111111-2222-4333-8444-555555555555' });
+    const identity = await listener({ type: 'player.identity' });
+    const command = (name: string) => listener({ type: 'player.command', command: {
+      version: 1, type: 'browser.routedCommand', id: name, command: name,
+      tabId: 1, expectedRouteId: identity.routeId
+    } });
+    let clicks = 0;
+    doc.querySelectorAll('button').forEach(button => button.addEventListener('click', () => clicks++));
+    doc.getElementById('other')!.focus();
+    assert.equal((await command('navigateEnter')).ok, false);
+    assert.equal((await command('navigateDown')).ok, false);
+    assert.equal(clicks, 0);
+    assert.equal(doc.activeElement?.id, 'other', 'ambiguous menu does not change focus');
+    doc.getElementById('duplicate')!.remove();
+    assert.equal((await command('navigateDown')).ok, true);
+    assert.equal(doc.activeElement?.id, 'language');
+    assert.equal((await command('navigateEnter')).ok, true);
+    assert.equal(clicks, 1, 'nested public markers of one remaining menu still work');
+  } finally { dom.window.close(); }
+});
