@@ -112,6 +112,7 @@ struct Trackpad: UIViewRepresentable {
                       firstTouchTime - tap.time < 0.3,
                       hypot(origin.x - tap.point.x, origin.y - tap.point.y) < 36 {
                 lastTap = nil
+                contacts.consumeDrag()
                 dragging = true
                 send("input.drag", ["phase": "start", "dx": 0.0, "dy": 0.0])
                 keepAlive = Task { [weak self] in
@@ -155,7 +156,7 @@ struct Trackpad: UIViewRepresentable {
             let end = touches.first?.timestamp ?? 0
             if dragging {
                 endDrag(sendRelease: true)
-            } else if !moved && end - firstTouchTime < 0.3 && maximumFingers <= 2 {
+            } else if !contacts.beganDrag && !moved && end - firstTouchTime < 0.3 && maximumFingers <= 2 {
                 _ = click(right: maximumFingers == 2)
                 if maximumFingers == 1 { lastTap = (end, origin) }
             }
