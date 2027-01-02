@@ -6,7 +6,11 @@ const focused = new WeakMap<Document, HTMLElement>();
 function candidates(doc: Document): HTMLElement[] {
   const dialogs = Array.from(doc.querySelectorAll<HTMLElement>('[role="dialog"], [aria-modal="true"]')).filter(visible);
   const audioMenus = Array.from(doc.querySelectorAll<HTMLElement>('[data-uia="selector-audio-subtitle"], .track-list-container')).filter(visible);
-  const root = audioMenus.at(-1) ?? dialogs.at(-1) ?? doc;
+  // Nested public markers can describe one menu. Independent visible menus,
+  // however, provide no evidence about which one owns the current controls.
+  const menuRoots = audioMenus.filter(menu => !audioMenus.some(other => other !== menu && other.contains(menu)));
+  if (menuRoots.length > 1) throw new Error('The active audio and subtitles menu is ambiguous. Use the universal remote fallback.');
+  const root = menuRoots[0] ?? dialogs.at(-1) ?? doc;
   return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(element => {
     const rect = element.getBoundingClientRect();
     return visible(element) && !element.closest('[inert]') && rect.width > 0 && rect.height > 0 &&
