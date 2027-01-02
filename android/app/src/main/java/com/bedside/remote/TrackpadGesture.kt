@@ -17,6 +17,7 @@ internal class TrackpadGesture(
     private val doubleTapMillis: Long,
     private val tapMillis: Long,
     private val dragSupported: Boolean,
+    private val invertVerticalScroll: Boolean = false,
     private val emit: (TrackpadAction) -> Unit,
 ) {
     var dragging = false
@@ -30,6 +31,7 @@ internal class TrackpadGesture(
     private var startY = 0f
     private var distance = 0f
     private var twoFingers = false
+    private var beganDrag = false
     private var remainder = 0f
 
     fun down(time: Long, x: Float, y: Float) {
@@ -43,6 +45,7 @@ internal class TrackpadGesture(
             dragSupported &&
                 lastTap?.let { time - it in 0..doubleTapMillis } == true &&
                 abs(x - tapX) + abs(y - tapY) < slop * 4
+        beganDrag = dragging
         lastTap = null
         if (dragging) emit(TrackpadAction.Drag("start"))
     }
@@ -56,7 +59,7 @@ internal class TrackpadGesture(
                 emit(TrackpadAction.Drag("end"))
             }
             // Windows-style direction: dragging fingers down sends wheel-up.
-            if (distance >= slop) remainder += dy * 4
+            if (distance >= slop) remainder += dy * (if (invertVerticalScroll) -4f else 4f)
             val steps = remainder.toInt()
             if (steps != 0) {
                 emit(TrackpadAction.Scroll(steps))
@@ -74,7 +77,8 @@ internal class TrackpadGesture(
             emit(TrackpadAction.Drag("end"))
             return
         }
-        if (distance < slop && time - started <= tapMillis) {
+        // A drag ended by a second contact is still a consumed gesture, never a tap.
+        if (!beganDrag && distance < slop && time - started <= tapMillis) {
             emit(TrackpadAction.Click(twoFingers))
             if (!twoFingers) {
                 lastTap = time

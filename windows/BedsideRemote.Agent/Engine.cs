@@ -15,6 +15,15 @@ public sealed class Engine
     private string persistedQueue;
     private readonly Dictionary<string, NativeConnection> native = [];
     private string? activeSession;
+    // The mobile token is an independent selection lease, not the content route.
+    // A cross-peer A→B→A selection must invalidate the old mobile token even
+    // when the first extension has never observed the other native peer.
+    private sealed record GuardedSelection(string SessionId, string ContentRoute, string Lease, string RelativeLease,
+        NativeConnection Connection, int TabId, string? StepRoute)
+    {
+        public bool RelativeSeek => StepRoute != null;
+    }
+    private GuardedSelection? guardedSelection;
     private string? browserError;
     private string? pendingVideoId;
     private string? pendingConnectionId;
@@ -62,6 +71,24 @@ public sealed class Engine
             };
         }
     }
+    public object BrowserTargetSnapshot(bool relativeOffer = false)
+    {
+        lock (sync)
+        {
+            var selected = FindActive();
+            var guarded = RefreshGuardedSelection();
+            if (selected == null || guarded == null)
+                return new { version = relativeOffer ? 2 : 1, target = (object?)null };
+            var playback = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(selected.Value.Tab)!;
+            // Do not expose image destinations, native route metadata or another target's error in this bounded response.
+            playback.Remove("thumbnail");
+            foreach (var field in new[] { "title", "channel", "error" })
+                if (playback.TryGetValue(field, out var value)) playback[field] = JsonSerializer.SerializeToElement(Shorten(value.GetString()!, field == "error" ? 128 : 96));
+            if (relativeOffer)
+                return new { version = 2, target = new { sessionId = guarded.SessionId, routeId = guarded.RelativeLease, playback, relativeSeek = guarded.RelativeSeek } };
+            return new { version = 1, target = new { sessionId = guarded.SessionId, routeId = guarded.Lease, playback } };
+        }
+    }
     public void AddNative(NativeConnection connection) { lock (sync) native.Add(connection.Id, connection); Changed?.Invoke(); }
     public void RemoveNative(string id)
     {
@@ -70,6 +97,7 @@ public sealed class Engine
             native.Remove(id);
             if (pendingConnectionId == id) { ClearPending(); queue.Disconnect(); }
             if (activeSession?.StartsWith(id + ":", StringComparison.Ordinal) == true) { activeSession = null; queue.Disconnect(); }
+            RefreshGuardedSelection();
         }
         Changed?.Invoke();
     }
@@ -80,7 +108,32 @@ public sealed class Engine
         {
             var previousActive = connection.ActiveTabId;
             var hadState = connection.HasState;
-            connection.Tabs = message.GetProperty("tabs").EnumerateArray().Select(x => x.Clone()).ToArray();
+            var incoming = message.GetProperty("tabs").EnumerateArray().ToArray();
+            var stateType = message.GetProperty("type").GetString();
+            if (stateType == "browser.stepState" && !connection.StepOffered)
+                throw new FormatException("Unnegotiated relative seek state.");
+            connection.Routes = [];
+            connection.StepRoutes = [];
+            if (stateType is "browser.routedState" or "browser.stepState")
+            {
+                foreach (var tab in incoming)
+                    if (tab.GetProperty("routeId").ValueKind == JsonValueKind.String)
+                    {
+                        var tabId = tab.GetProperty("tabId").GetInt32();
+                        connection.Routes.Add(tabId, tab.GetProperty("routeId").GetString()!);
+                        if (stateType == "browser.stepState" && tab.GetProperty("stepReady").GetBoolean()) connection.StepRoutes.Add(tabId, tab.GetProperty("stepRouteId").GetString()!);
+                    }
+                // Keep the existing socket state schema exact for old clients.
+                connection.Tabs = incoming.Select(tab =>
+                {
+                    var legacy = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(tab)!;
+                    legacy.Remove("routeId");
+                    legacy.Remove("stepReady");
+                    legacy.Remove("stepRouteId");
+                    return JsonSerializer.SerializeToElement(legacy);
+                }).ToArray();
+            }
+            else connection.Tabs = incoming.Select(x => x.Clone()).ToArray();
             connection.ActiveTabId = message.TryGetProperty("activeTabId", out var active) ? active.GetInt32() : null;
             connection.HasState = true;
             var waitingForTarget = pendingVideoId != null;
@@ -115,6 +168,7 @@ public sealed class Engine
                 }
                 else queue.Disconnect();
             }
+            RefreshGuardedSelection();
         }
         Changed?.Invoke();
         // Keep reading native frames while awaiting a browser result.
@@ -153,6 +207,11 @@ public sealed class Engine
     }
     private async Task ExecuteBrowserAsync(Command command, CancellationToken token)
     {
+        if (command.Action is "browser.commandFor" or "browser.navigateFor")
+        {
+            await GuardedBrowserCommandAsync(command, token);
+            return;
+        }
         if (command.Action == "browser.navigate")
         {
             var key = command.Payload.GetProperty("key").GetString()!;
@@ -211,6 +270,79 @@ public sealed class Engine
         if (command.Action == "browser.command") await BrowserCommandAsync(p.GetProperty("command").GetString()!, p.TryGetProperty("position", out var pos) ? pos.GetDouble() : null, token);
         if (open != null) await OpenAsync(open, token);
     }
+    private GuardedSelection? RefreshGuardedSelection()
+    {
+        // Called under sync both at state/selection changes and at use.
+        var selected = FindActive();
+        if (selected == null ||
+            selected.Value.Connection.ActiveTabId != selected.Value.Tab.GetProperty("tabId").GetInt32() ||
+            !selected.Value.Connection.Routes.TryGetValue(selected.Value.Tab.GetProperty("tabId").GetInt32(), out var currentRoute))
+            return guardedSelection = null;
+        var (connection, tab) = selected.Value;
+        var session = SessionId(connection, tab);
+        var tabId = tab.GetProperty("tabId").GetInt32();
+        var stepRoute = connection.StepOffered && tab.GetProperty("platform").GetString() == "netflix" &&
+            tab.GetProperty("capabilities").EnumerateArray().Any(cap => cap.GetString() == "seek") &&
+            connection.StepRoutes.TryGetValue(tabId, out var step) ? step : null;
+        if (guardedSelection is { } existing && existing.SessionId == session &&
+            ReferenceEquals(existing.Connection, connection) && existing.ContentRoute == currentRoute)
+        {
+            // Keep the exact v1 ordinary-selection ticket stable across a
+            // relative-only capability change. V2 has a distinct ticket.
+            if (existing.StepRoute == stepRoute) return existing;
+            return guardedSelection = existing with { RelativeLease = Guid.NewGuid().ToString("D"), StepRoute = stepRoute };
+        }
+        return guardedSelection = new(session, currentRoute, Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"), connection, tabId, stepRoute);
+    }
+    private async Task GuardedBrowserCommandAsync(Command request, CancellationToken token)
+    {
+        var payload = request.Payload;
+        var session = payload.GetProperty("sessionId").GetString()!;
+        var route = Protocol.RouteId(payload, "routeId");
+        var action = request.Action == "browser.navigateFor"
+            ? payload.GetProperty("key").GetString() switch { "up" => "navigateUp", "down" => "navigateDown", "left" => "navigateLeft", "right" => "navigateRight", "enter" => "navigateEnter", "escape" => "navigateBack", _ => throw new FormatException("Unsupported navigation key.") }
+            : payload.GetProperty("command").GetString()!;
+        var relative = Protocol.IsRelativeSeek(action);
+        GuardedSelection RequireCurrent()
+        {
+            token.ThrowIfCancellationRequested();
+            var guarded = RefreshGuardedSelection();
+            if (guarded == null || guarded.SessionId != session || (guarded.RelativeLease != route && (relative || guarded.Lease != route)))
+                throw new InvalidOperationException("The selected browser target changed. Refresh its controls and try again.");
+            if (relative && !guarded.RelativeSeek)
+                throw new InvalidOperationException("Relative seek is unavailable for the selected player.");
+            if (request.Action == "browser.commandFor" &&
+                !FindActive()!.Value.Tab.GetProperty("capabilities").EnumerateArray().Any(x => x.GetString() == (Protocol.IsRelativeSeek(action) ? "seek" : action)))
+                throw new InvalidOperationException("This action is unavailable for the selected player.");
+            return guarded;
+        }
+        GuardedSelection admitted;
+        lock (sync) admitted = RequireCurrent();
+        Dictionary<string, object?> message = new() { ["command"] = action, ["tabId"] = admitted.TabId };
+        if (payload.TryGetProperty("position", out var position)) message["position"] = position.GetDouble();
+
+        // Selection or capabilities can change while waiting for the peer's
+        // send lock. Re-admit while holding sync and initiate the frame write
+        // under that same lock. Once writing starts it is dispatched, not a
+        // distributed cancellation guarantee.
+        Task AdmitWrite(Func<Task> write)
+        {
+            lock (sync)
+            {
+                var current = RequireCurrent();
+                if (!ReferenceEquals(current.Connection, admitted.Connection) || current.ContentRoute != admitted.ContentRoute ||
+                    (relative && current.StepRoute != admitted.StepRoute))
+                    throw new InvalidOperationException("The selected browser target changed. Refresh its controls and try again.");
+                return write();
+            }
+        }
+        // Native result is correlated to both request ID and original content
+        // route, never to the newer mobile selection lease.
+        var result = await admitted.Connection.CommandAsync(message, token, relative ? admitted.StepRoute : admitted.ContentRoute, AdmitWrite);
+        if (relative) lock (sync) RequireCurrent();
+        if (!result.GetProperty("ok").GetBoolean())
+            throw new InvalidOperationException(result.TryGetProperty("error", out var error) ? error.GetString() : "Browser rejected the guarded action.");
+    }
     private async Task BrowserSelectAsync(string sessionId, CancellationToken token)
     {
         NativeConnection connection; int tabId;
@@ -225,6 +357,7 @@ public sealed class Engine
         {
             if (!native.ContainsKey(connection.Id) || !connection.Tabs.Any(t => t.GetProperty("tabId").GetInt32() == tabId)) throw new InvalidOperationException("Browser session closed while selecting it.");
             activeSession = sessionId; ClearPending(); queue.Disconnect();
+            RefreshGuardedSelection();
         }
         Changed?.Invoke();
     }
@@ -257,6 +390,7 @@ public sealed class Engine
             else { connection = native.Values.First(); activeSession = null; }
             pendingVideoId = entry.VideoId; pendingConnectionId = connection.Id;
             pendingTabId = message.TryGetValue("tabId", out var tabId) ? (int)tabId! : null;
+            RefreshGuardedSelection();
         }
         try { CheckResult(await connection.CommandAsync(message, token)); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or OperationCanceledException)

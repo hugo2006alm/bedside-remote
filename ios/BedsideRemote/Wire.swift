@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 struct Endpoint: Codable, Equatable {
     let host: String
@@ -62,6 +66,9 @@ struct Snapshot: Decodable {
         let duration: Double
         let capabilities: [String]
         let error: String?
+        var videoId: String? = nil
+        var tabId: Int? = nil
+        var ended: Bool? = nil
     }
 
     struct QueueItem: Decodable, Identifiable {
@@ -79,15 +86,168 @@ struct Snapshot: Decodable {
     let currentEntryId: String?
 }
 
+enum BrowserMode: Equatable {
+    case unknown, legacy, guarded, guardedRelative
+
+    var targetVersion: Int? {
+        switch self {
+        case .guarded: 1
+        case .guardedRelative: 2
+        default: nil
+        }
+    }
+
+    static func negotiate(_ controls: [String]) -> BrowserMode {
+        if controls.contains("relativeSeekV1") {
+            return controls.contains("guardedBrowserV1") ? .guardedRelative : .unknown
+        }
+        return controls.contains("guardedBrowserV1") ? .guarded : .legacy
+    }
+}
+
+// A fixed step is distinct from an absolute seek. Only an old agent (or YouTube)
+// uses the previously rendered position; a negotiated Netflix step never does.
+struct BrowserStep {
+    let command: String
+    let position: Double?
+
+    static func isRelative(_ command: String?) -> Bool {
+        command == "seekBack10" || command == "seekForward10"
+    }
+
+    static func make(forward: Bool, playback: Snapshot.Playback, binding: BrowserBinding) -> BrowserStep? {
+        guard playback.capabilities.contains("seek"), playback.duration.isFinite, playback.duration > 0 else { return nil }
+        if playback.platform == "netflix", let ready = binding.relativeSeek {
+            guard ready, binding.routeId != nil else { return nil }
+            return BrowserStep(command: forward ? "seekForward10" : "seekBack10", position: nil)
+        }
+        let position = forward ? min(playback.duration, playback.position + 10) : max(0, playback.position - 10)
+        return BrowserStep(command: "seek", position: position)
+    }
+}
+
+// A rendered target is a locally revocable ticket, not a lookup at tap time.
+struct BrowserBinding: Equatable {
+    let revision: UUID
+    let sessionId: String
+    let routeId: String?
+    // nil means v1/legacy; false means v2 explicitly has no current step support.
+    let relativeSeek: Bool?
+
+    init(revision: UUID, sessionId: String, routeId: String?, relativeSeek: Bool? = nil) {
+        self.revision = revision
+        self.sessionId = sessionId
+        self.routeId = routeId
+        self.relativeSeek = relativeSeek
+    }
+
+    func admits(current: BrowserBinding?, selectedSession: String?, guarded: Bool,
+                fresh: Bool, visibleAndConnected: Bool) -> Bool {
+        visibleAndConnected && current == self && selectedSession == sessionId &&
+            (guarded ? routeId != nil && fresh : routeId == nil)
+    }
+}
+struct BrowserTarget: Decodable {
+    let sessionId: String
+    let routeId: String
+    let playback: Snapshot.Playback
+    let relativeSeek: Bool?
+
+    func matches(selectedSession: String?, selectedPlayback: Snapshot.Playback?) -> Bool {
+        guard let tab = playback.tabId, let selectedPlayback else { return false }
+        return selectedSession == sessionId && selectedPlayback.tabId == tab &&
+            selectedPlayback.platform == playback.platform
+    }
+
+    static func decode(_ data: Data, expectedVersion: Int = 1) throws -> BrowserTarget? {
+        struct Envelope: Decodable { let version: Int; let target: BrowserTarget? }
+        let allowed: Set<String> = ["platform", "tabId", "videoId", "title", "channel", "paused", "position", "duration", "ended", "capabilities", "error"]
+        guard data.count <= 4096,
+              let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(fields.keys) == ["version", "target"] else { throw BrowserTargetError.invalid }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        guard [1, 2].contains(expectedVersion), envelope.version == expectedVersion else { throw BrowserTargetError.invalid }
+        if fields["target"] is NSNull { return nil }
+        let keys: Set<String> = expectedVersion == 2 ? ["sessionId", "routeId", "playback", "relativeSeek"] : ["sessionId", "routeId", "playback"]
+        guard let value = envelope.target, let target = fields["target"] as? [String: Any],
+              Set(target.keys) == keys,
+              expectedVersion != 2 || value.relativeSeek != nil,
+              let player = target["playback"] as? [String: Any],
+              Set(player.keys).isSubset(of: allowed),
+              Set(["platform", "tabId", "title", "paused", "position", "duration", "ended", "capabilities"]).isSubset(of: Set(player.keys)),
+              let tab = value.playback.tabId, tab >= 0, value.playback.ended != nil,
+              !value.sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.sessionId.utf8.count <= 128,
+              ["videoId", "channel", "error"].allSatisfy({ player[$0] == nil || player[$0] is String }),
+              value.playback.videoId.map({ $0.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil }) ?? true,
+              Set(value.playback.capabilities).count == value.playback.capabilities.count,
+              let uuid = UUID(uuidString: value.routeId), uuid.uuidString.lowercased() == value.routeId,
+              value.routeId != "00000000-0000-0000-0000-000000000000",
+              ["youtube", "netflix"].contains(value.playback.platform),
+              value.playback.position.isFinite, value.playback.position >= 0,
+              value.playback.duration.isFinite, value.playback.duration >= 0,
+              value.relativeSeek != true || (value.playback.platform == "netflix" && value.playback.capabilities.contains("seek")),
+              value.playback.capabilities.allSatisfy({ ["playPause", "seek", "skipIntro", "skipRecap", "nextEpisode", "fullscreen", "subtitles", "audio"].contains($0) })
+        else { throw BrowserTargetError.invalid }
+        return value
+    }
+}
+enum BrowserTargetError: Error { case invalid }
+
 struct Catalog: Decodable {
-    struct App: Decodable, Identifiable {
+    struct App: Decodable, Identifiable, Equatable {
+        enum Kind: String, Decodable, Equatable {
+            case browser, app
+
+            var displayLabel: String { self == .browser ? "Browser" : "App" }
+            var accessibilityLabel: String { self == .browser ? "Browser destination" : "Installed app" }
+        }
         let appId: String
         let name: String
+        let kind: Kind
         var id: String { appId }
     }
     let version: Int
     let controls: [String]
     let apps: [App]
+
+    static func decode(_ data: Data) throws -> Catalog {
+        guard data.count <= 65536,
+              let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(fields.keys) == ["version", "controls", "apps"],
+              let rawApps = fields["apps"] as? [[String: Any]],
+              rawApps.allSatisfy({ app in
+                  Set(app.keys) == ["appId", "name", "kind"] &&
+                      ["browser", "app"].contains(app["kind"] as? String ?? "")
+              }) else { throw BrowserTargetError.invalid }
+        let value = try JSONDecoder().decode(Catalog.self, from: data)
+        guard value.version == 1, value.controls.count <= 8, value.apps.count <= 5,
+              Set(value.controls).count == value.controls.count,
+              value.controls.allSatisfy({ $0.range(of: "^[A-Za-z][A-Za-z0-9]{0,63}$", options: .regularExpression) != nil }),
+              Set(value.apps.map(\.appId)).count == value.apps.count,
+              value.apps.allSatisfy({ ["youtube", "netflix", "spotify", "stremio", "vlc"].contains($0.appId) &&
+                  (1...64).contains($0.name.utf16.count) }) else { throw BrowserTargetError.invalid }
+        return value
+    }
+}
+
+// The row is a locally rendered choice, not a playback capability or a new wire target.
+struct AppLaunchSelection {
+    let deviceID: String?
+    let app: Catalog.App
+
+    func admits(selectedDeviceID: String?, connected: Bool, catalog: Catalog?) -> Bool {
+        connected && deviceID != nil && selectedDeviceID == deviceID && catalog?.apps.contains(app) == true
+    }
+}
+
+enum BrowserWireAdmission {
+    static func rejectsRawRelativeSeek(_ action: String, command: String?) -> Bool {
+        action == "media.command" && ["seekForward", "seekBackward"].contains(command ?? "")
+    }
+
+    static func allowsDispatch(_ action: String, pending: Bool) -> Bool {
+        pending || !["browser.select", "browser.command", "browser.commandFor", "browser.navigate", "browser.navigateFor"].contains(action)
+    }
 }
 
 struct Acknowledgement: Decodable {

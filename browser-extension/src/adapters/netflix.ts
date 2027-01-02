@@ -1,5 +1,7 @@
 import { confirmed, DomAdapter, readyVideo, visible } from './player';
-import type { Command } from '../protocol';
+import type { Command, StepCommand } from '../protocol';
+
+const ambiguousAudioMenu = Symbol('ambiguousAudioMenu');
 
 function titleText(element: Element | null): string {
   if (!element) return '';
@@ -58,12 +60,63 @@ export class NetflixAdapter extends DomAdapter {
     return undefined;
   }
 
-  private async seek(position?: number): Promise<void> {
+  private stepVideo(): HTMLVideoElement | null {
+    if (!/^\/watch\//.test(this.doc.location.pathname)) return null;
+    const visibleVideos = Array.from(this.doc.querySelectorAll<HTMLVideoElement>(
+      '[data-uia="watch-video"] video, .watch-video video')).filter(visible);
+    // Do not rank ambiguous media for a new relative operation.
+    return visibleVideos.length === 1 && this.video() === visibleVideos[0] ? visibleVideos[0]! : null;
+  }
+
+  stepAvailable(): boolean {
+    const video = this.stepVideo();
+    return !!video && Number.isFinite(video.currentTime) && video.currentTime >= 0 &&
+      this.state(false).capabilities.includes('seek');
+  }
+
+  // Resolve a fixed relative intent from the selected media at dispatch, not
+  // from the phone's progress sample. Paused playback may need a public
+  // timeline reveal first. Never perform a second or unguarded operation.
+  async step(command: StepCommand, guard: () => void): Promise<void> {
+    guard();
+    if (command !== 'seekBack10' && command !== 'seekForward10') throw new Error('Unsupported relative seek.');
+    const video = this.stepVideo();
+    if (!video || !this.stepAvailable() || video.seeking) throw new Error('Relative seek is unavailable or the player is still seeking.');
+    const source = video.currentSrc, path = this.doc.location.pathname, paused = video.paused;
+    const sameMedia = () => video.isConnected && this.stepVideo() === video && video.currentSrc === source &&
+      this.doc.location.pathname === path;
+    const same = () => sameMedia() && video.paused === paused;
+    let bar: HTMLElement | undefined;
+    if (paused) {
+      bar = this.timeline(video);
+      if (!bar) {
+        const rect = video.getBoundingClientRect();
+        guard(); video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
+          bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * 0.8
+        }));
+        await confirmed(() => { guard(); return !same() || !!this.timeline(video); }, 600);
+        bar = this.timeline(video);
+      }
+    }
+    guard();
+    if (!same() || !this.stepAvailable() || video.seeking) throw new Error('Netflix changed the selected player before relative seeking.');
+    if (paused && !bar) throw new Error('Netflix timeline is unavailable. Open the playback controls and try again.');
+    const position = Math.min(video.duration, Math.max(0, video.currentTime + (command === 'seekForward10' ? 10 : -10)));
+    await this.seek(position, () => {
+      guard();
+      if (!sameMedia()) throw new Error('Netflix changed the selected player while relative seeking.');
+    }, { video, bar });
+  }
+
+  private async seek(position: number | undefined, guard: () => void,
+    prepared?: { video: HTMLVideoElement; bar?: HTMLElement }): Promise<void> {
+    guard();
     const video = this.video();
     if (!video || !this.state(false).capabilities.includes('seek') ||
         typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
       throw new Error('Seek is unavailable or the position is invalid.');
     }
+    if (prepared && (prepared.video !== video || video.seeking)) throw new Error('Netflix changed the selected player before relative seeking.');
     if (position > video.duration) throw new Error('Seek position exceeds video duration.');
     const path = this.doc.location.pathname;
     const duration = video.duration;
@@ -115,22 +168,24 @@ export class NetflixAdapter extends DomAdapter {
       // and resume state instead of receiving a raw currentTime assignment.
       if (!wasPaused && delta <= 12) {
         submitted = true;
-        await super.execute('seek', position);
+        await super.execute('seek', position, guard);
       } else {
         let bar = this.timeline(video);
+        if (prepared && (!bar || bar !== prepared.bar)) throw new Error('Netflix timeline changed before relative seeking.');
         if (!bar) {
           const rect = video.getBoundingClientRect();
-          video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
+          guard(); video.dispatchEvent(new this.doc.defaultView!.MouseEvent('mousemove', {
             bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * 0.8
           }));
           await confirmed(() => !samePlayer() || !!this.timeline(video), 600);
           bar = this.timeline(video);
         }
+        guard();
         if (!samePlayer()) throw new Error('Netflix changed the selected video before seeking.');
         if (!bar) {
           if (delta <= 12) {
             submitted = true;
-            await super.execute('seek', position);
+            await super.execute('seek', position, guard);
           } else throw new Error('Netflix timeline is unavailable. Open the playback controls and try again.');
         } else {
           const fraction = position / duration;
@@ -141,24 +196,64 @@ export class NetflixAdapter extends DomAdapter {
             if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
               throw new Error('Netflix timeline has an invalid range.');
             }
-            const value = String(min + fraction * (max - min));
-            submitted = true;
+            let value = String(min + fraction * (max - min));
             const setter = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set;
+            if (prepared) {
+              // A range can snap to a coarse step. Quantize using the HTML
+              // range's step base, then sanitize on a detached identical input.
+              // Never mutate the real element merely to discover its granularity.
+              let candidate = Number(value);
+              if (bar.step !== 'any') {
+                const parsed = Number(bar.step);
+                const step = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+                const fromValue = bar.getAttribute('value');
+                const base = bar.min !== '' ? min : fromValue !== null && Number.isFinite(Number(fromValue)) ? Number(fromValue) : 0;
+                const low = Math.ceil((min - base) / step), high = Math.floor((max - base) / step);
+                if (low > high) throw new Error('Netflix timeline cannot represent this relative target.');
+                candidate = base + Math.min(high, Math.max(low, Math.round((candidate - base) / step))) * step;
+              }
+              const detached = bar.cloneNode() as HTMLInputElement;
+              if (setter) setter.call(detached, String(candidate)); else detached.value = String(candidate);
+              value = detached.value;
+              const represented = (Number(value) - min) / (max - min) * duration;
+              if (!Number.isFinite(represented) || Math.abs(represented - position) > 2 || (represented - before) * direction < movement)
+                throw new Error('Netflix timeline cannot represent this relative target.');
+            }
+            submitted = true;
+            guard();
             if (setter) setter.call(bar, value);
             else bar.value = value;
-            bar.dispatchEvent(new view.Event('input', { bubbles: true }));
-            bar.dispatchEvent(new view.Event('change', { bubbles: true }));
+            guard(); bar.dispatchEvent(new view.Event('input', { bubbles: true }));
+            guard(); bar.dispatchEvent(new view.Event('change', { bubbles: true }));
           } else {
             const rect = bar.getBoundingClientRect();
-            const x = rect.left + Math.min(rect.width - 0.5, Math.max(0.5, rect.width * fraction));
+            const desired = rect.left + rect.width * fraction;
+            const inset = Math.min(0.5, rect.width / 2);
+            const right = rect.left + rect.width;
+            const inside = Math.min(right - inset, Math.max(rect.left + inset, desired));
+            // Chromium can floor MouseEvent coordinates. Use the closest
+            // coordinate the browser reports inside the visible timeline,
+            // not a fractional point that the player will never receive.
+            let x: number | undefined;
+            for (const candidate of [inside, Math.floor(inside), Math.ceil(inside)]) {
+              const actual = new view.MouseEvent('click', { clientX: candidate }).clientX;
+              if (actual >= rect.left && actual < right &&
+                  (x === undefined || Math.abs(actual - desired) < Math.abs(x - desired))) x = actual;
+            }
+            if (x === undefined) throw new Error('Netflix timeline has no usable pointer position. Use the player controls.');
+            if (prepared) {
+              const represented = (x - rect.left) / rect.width * duration;
+              if (!Number.isFinite(represented) || Math.abs(represented - position) > 2 || (represented - before) * direction < movement)
+                throw new Error('Netflix timeline cannot represent this relative target.');
+            }
             const y = rect.top + rect.height / 2;
             const hit = this.doc.elementFromPoint?.(x, y);
             const target = hit && bar.contains(hit) ? hit : bar;
             const point = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
             submitted = true;
-            target.dispatchEvent(new view.MouseEvent('mousedown', { ...point, buttons: 1 }));
-            target.dispatchEvent(new view.MouseEvent('mouseup', { ...point, buttons: 0 }));
-            target.dispatchEvent(new view.MouseEvent('click', { ...point, buttons: 0 }));
+            guard(); target.dispatchEvent(new view.MouseEvent('mousedown', { ...point, buttons: 1 }));
+            guard(); target.dispatchEvent(new view.MouseEvent('mouseup', { ...point, buttons: 0 }));
+            guard(); target.dispatchEvent(new view.MouseEvent('click', { ...point, buttons: 0 }));
           }
         }
       }
@@ -166,13 +261,14 @@ export class NetflixAdapter extends DomAdapter {
       // Do not retry a submitted seek or force playback. Wait for the selected
       // video to reach the requested time, allowing ordinary long-seek buffering.
       const reached = await confirmed(() => {
+        guard();
         if (!samePlayer() || video.error) throw new Error('Netflix changed or stopped the selected video while seeking.');
         observeJump();
         const elapsed = (performance.now() - started) / 1000;
         const atTarget = video.currentTime >= position - 2 &&
           video.currentTime <= position + 2 + (wasPaused ? 0 : elapsed * Math.max(1, video.playbackRate));
         if (!observedJump || !atTarget || video.seeking) return false;
-        if (wasPaused && !video.paused) video.pause();
+        if (wasPaused && !video.paused) { guard(); video.pause(); }
         // Seeking exactly to the end can legitimately stop playback. Do not
         // restart it or falsely time out after the requested jump succeeded.
         return video.paused === wasPaused ||
@@ -182,7 +278,7 @@ export class NetflixAdapter extends DomAdapter {
     } catch (cause) {
       // A submitted timeline action can unexpectedly start paused playback
       // even when the seek fails. Restore it only on the same watch source.
-      if (submitted && wasPaused && !video.paused && samePlayer()) video.pause();
+      if (submitted && wasPaused && !video.paused && samePlayer()) { guard(); video.pause(); }
       throw cause;
     } finally {
       video.removeEventListener('seeking', observeJump);
@@ -190,59 +286,78 @@ export class NetflixAdapter extends DomAdapter {
     }
   }
 
-  private audioMenu(button: HTMLElement): HTMLElement | undefined {
-    const controlled = button.getAttribute('aria-controls');
-    const explicit = controlled ? this.doc.getElementById(controlled) : null;
-    if (explicit && visible(explicit)) return explicit;
+  private audioMenu(button: HTMLElement): HTMLElement | undefined | typeof ambiguousAudioMenu {
+    // Public ARIA IDREF lists can name a menu outside the player, and
+    // a portaled menu may name the toggle instead of exposing aria-controls.
+    const explicit = new Set<HTMLElement>();
+    for (const id of [button.getAttribute('aria-controls'), button.getAttribute('aria-owns')]
+      .filter(Boolean).join(' ').split(/\s+/)) {
+      if (!id) continue;
+      const menu = this.doc.getElementById(id);
+      if (visible(menu)) explicit.add(menu);
+    }
+    if (button.id) {
+      for (const menu of this.doc.querySelectorAll<HTMLElement>('[role="menu"][aria-labelledby], [role="listbox"][aria-labelledby], [role="dialog"][aria-labelledby]')) {
+        if (menu.getAttribute('aria-labelledby')!.split(/\s+/).includes(button.id) && visible(menu)) explicit.add(menu);
+      }
+    }
+    if (explicit.size) return explicit.size === 1 ? [...explicit][0] : ambiguousAudioMenu;
     return Array.from(this.doc.querySelectorAll<HTMLElement>('[data-uia="selector-audio-subtitle"], .track-list-container, [data-uia="audio-subtitle-controller"] [role="menu"], .audio-subtitle-controller [role="menu"]')).find(visible);
   }
-  private async waitForMenu(button: HTMLElement, wasOpen: boolean, hadMenu: boolean, expanded: string | null, timeout: number): Promise<boolean> {
+  private knownAudioMenu(button: HTMLElement): HTMLElement | undefined {
+    const menu = this.audioMenu(button);
+    if (menu === ambiguousAudioMenu) throw new Error('Audio/subtitles menu relationship is ambiguous.');
+    return menu;
+  }
+  private async waitForMenu(button: HTMLElement, wasOpen: boolean, hadMenu: boolean, expanded: string | null, timeout: number, guard: () => void): Promise<boolean> {
     const deadline = Date.now() + timeout;
     do {
+      guard();
       const current = this.button('audio') ?? button;
       const value = current.getAttribute('aria-expanded');
-      const menu = this.audioMenu(current);
+      const menu = this.knownAudioMenu(current);
       if ((wasOpen ? hadMenu && !menu : !!menu) || expanded !== null && value === String(!wasOpen) && value !== expanded) return true;
       await new Promise(resolve => setTimeout(resolve, 50));
     } while (Date.now() < deadline);
     return false;
   }
-  override async execute(command: Command, position?: number): Promise<void> {
-    if (command === 'seek') return this.seek(position);
+  override async execute(command: Command, position?: number, guard: () => void = () => {}): Promise<void> {
+    guard();
+    if (command === 'seek') return this.seek(position, guard);
     if (command === 'playPause' || command === 'fullscreen') {
       const video = this.video();
       const player = video?.closest(this.selectors.player);
-      await super.execute(command, position);
+      await super.execute(command, position, guard);
       const focused = this.doc.activeElement;
       if (video && video === this.video() && !video.paused &&
           focused instanceof this.doc.defaultView!.HTMLElement && player?.contains(focused) &&
           focused.matches('[data-bedside-remote-focus="true"]') &&
           !focused.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [data-uia="selector-audio-subtitle"], .track-list-container') &&
           !this.doc.querySelector('[data-uia="control-audio-subtitle"][aria-expanded="true"]') &&
-          !this.audioMenu(focused)) {
-        focused.blur();
+          this.audioMenu(focused) === undefined) {
+        guard(); focused.blur();
       }
       return;
     }
-    if (command !== 'audio' && command !== 'subtitles') return super.execute(command, position);
+    if (command !== 'audio' && command !== 'subtitles') return super.execute(command, position, guard);
     const button = this.video() ? this.button('audio') : null;
     if (!button) throw new Error('Audio and subtitles are unavailable for this player.');
-    const menu = this.audioMenu(button);
+    const menu = this.knownAudioMenu(button);
     const expanded = button.getAttribute('aria-expanded');
     const wasOpen = !!menu || expanded === 'true';
-    button.click();
-    if (await this.waitForMenu(button, wasOpen, !!menu, expanded, wasOpen ? 450 : 1200)) return;
+    guard(); button.click();
+    if (await this.waitForMenu(button, wasOpen, !!menu, expanded, wasOpen ? 450 : 1200, guard)) return;
     if (wasOpen) {
       // Netflix also uses hover controllers whose button only opens the menu.
       // Leave that controller through normal DOM events; never hide it ourselves.
       const current = this.button('audio') ?? button;
       const Mouse = this.doc.defaultView!.MouseEvent;
       const destination = this.video() ?? this.doc.body;
-      current.blur();
-      current.dispatchEvent(new Mouse('mouseout', { bubbles: true, relatedTarget: destination }));
-      menu?.dispatchEvent(new Mouse('mouseout', { bubbles: true, relatedTarget: destination }));
-      current.closest('.audio-subtitle-controller, [data-uia="audio-subtitle-controller"]')?.dispatchEvent(new Mouse('mouseleave', { relatedTarget: destination }));
-      if (await this.waitForMenu(current, wasOpen, !!menu, expanded, 1000)) return;
+      guard(); this.knownAudioMenu(current); current.blur();
+      guard(); this.knownAudioMenu(current); current.dispatchEvent(new Mouse('mouseout', { bubbles: true, relatedTarget: destination }));
+      guard(); this.knownAudioMenu(current); menu?.dispatchEvent(new Mouse('mouseout', { bubbles: true, relatedTarget: destination }));
+      guard(); this.knownAudioMenu(current); current.closest('.audio-subtitle-controller, [data-uia="audio-subtitle-controller"]')?.dispatchEvent(new Mouse('mouseleave', { relatedTarget: destination }));
+      if (await this.waitForMenu(current, wasOpen, !!menu, expanded, 1000, guard)) return;
     }
     const markers = Array.from(this.doc.querySelectorAll<HTMLElement>('[data-uia*="audio"], [data-uia*="subtitle"], [role="menu"], [role="listbox"]'))
       .filter(visible)

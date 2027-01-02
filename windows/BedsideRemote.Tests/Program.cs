@@ -6,11 +6,86 @@ using BedsideRemote.Core;
 
 var passed = 0;
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); passed++; }
+Check(VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Play) == 46
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Pause) == 47
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.TogglePlayPause) == 14
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Previous) == 12
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Next) == 11
+    && VlcTransportPlan.DescribeAppCommand(VlcTransportAction.Stop) == 13,
+    "VLC source-backed transport plan maps only verified semantic candidates");
+Check(Enum.GetNames<VlcTransportAction>().Length == 6
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)(-1)) == null
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)49) == null
+    && VlcTransportPlan.DescribeAppCommand((VlcTransportAction)50) == null,
+    "Undefined and raw fast-forward/rewind values do not become planned actions; seek is not supported");
+{
+    const VlcTransportAction pauseVlc = VlcTransportAction.Pause;
+    var token = new Guid("10000000-0000-0000-0000-000000000001");
+    var other = new Guid("20000000-0000-0000-0000-000000000002");
+    var selectedVlc = new VlcObservation(token, token, 11, 12, 13, token, token, token,
+        true, true, 1, TimeSpan.FromSeconds(1));
+    var observed = selectedVlc with { ObservedAt = TimeSpan.FromMilliseconds(1200) };
+    var deadline = TimeSpan.FromMilliseconds(1250);
+    VlcTargetGuard CaptureVlc() => VlcTargetGuard.Capture(selectedVlc, pauseVlc)!;
+    var ticket = CaptureVlc();
+    Check(ticket.MatchesOnce(observed, pauseVlc, deadline) &&
+        !ticket.MatchesOnce(observed, pauseVlc, deadline), "VLC exact observation matches once");
+    Check(VlcTargetGuard.Capture(default, pauseVlc) == null &&
+        VlcTargetGuard.Capture(selectedVlc, (VlcTransportAction)49) == null,
+        "VLC cannot capture missing evidence or an unknown action");
+    foreach (var invalid in new[] {
+        observed with { TrustedVlcImage = false }, observed with { ForegroundQtMainWindow = false },
+        observed with { InstanceCount = 0 }, observed with { InstanceCount = 2 },
+        observed with { Computer = Guid.Empty }, observed with { Connection = Guid.Empty },
+        observed with { ProcessId = 0 }, observed with { ProcessStart = 0 },
+        observed with { Window = 0 }, observed with { WindowLifetime = Guid.Empty },
+        observed with { Playback = Guid.Empty }, observed with { FocusEpoch = Guid.Empty },
+        observed with { ObservedAt = TimeSpan.FromTicks(-1) }
+    })
+        Check(VlcTargetGuard.Capture(invalid, pauseVlc) == null, "VLC rejects incomplete selection");
+    foreach (var changed in new[] {
+        observed with { Computer = other }, observed with { Connection = other },
+        observed with { ProcessId = 14 }, observed with { ProcessStart = 15 },
+        observed with { Window = 16 }, observed with { WindowLifetime = other },
+        observed with { Playback = other }, observed with { FocusEpoch = other },
+        observed with { TrustedVlcImage = false }, observed with { ForegroundQtMainWindow = false },
+        observed with { InstanceCount = 2 }, selectedVlc,
+        observed with { ObservedAt = TimeSpan.Zero }, observed with { ObservedAt = deadline.Add(TimeSpan.FromTicks(1)) }
+    })
+    {
+        var attempt = CaptureVlc();
+        Check(!attempt.MatchesOnce(changed, pauseVlc, deadline) &&
+            !attempt.MatchesOnce(observed, pauseVlc, deadline), "VLC mismatch invalidates selection");
+    }
+    Check(!CaptureVlc().MatchesOnce(observed, VlcTransportAction.Play, deadline) &&
+        !CaptureVlc().MatchesOnce(observed, pauseVlc, deadline.Add(TimeSpan.FromTicks(1))),
+        "VLC rejects changed intent or expired selection");
+}
 void Reject(Action action, string message)
 {
     try { action(); } catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or KeyNotFoundException or InvalidDataException) { passed++; return; }
     throw new Exception("Accepted invalid input: " + message);
 }
+var stableOwner = new WindowOwner(1, 23, 45);
+var activeContext = ForegroundContext.Sample(() => true, () => stableOwner, p => p == 45);
+Check(activeContext == new ForegroundContext(1, "spotify"), "Stable identified foreground owner maps to the fixed app ID");
+Check(JsonSerializer.Serialize(ForegroundContext.Unknown, Protocol.Json) == """{"version":1,"foregroundAppId":null}""", "Unknown discloses no foreground metadata");
+Check(ForegroundContext.Sample(() => false, () => throw new Exception(), _ => throw new Exception()) == ForegroundContext.Unknown, "Locked/disconnected console is never sampled");
+Check(ForegroundContext.Sample(() => true, () => default, _ => throw new Exception()) == ForegroundContext.Unknown, "Missing foreground never queries a process");
+foreach (var changed in new[] { new WindowOwner(2, 23, 45), new WindowOwner(1, 24, 45), new WindowOwner(1, 23, 46), default })
+{
+    var firstSample = true;
+    WindowOwner Capture() { if (!firstSample) return changed; firstSample = false; return stableOwner; }
+    Check(ForegroundContext.Sample(() => true, Capture, _ => true) == ForegroundContext.Unknown, "Switching HWND/thread/PID or losing focus invalidates the sample");
+}
+var desktopChecks = 0;
+Check(ForegroundContext.Sample(() => ++desktopChecks == 1, () => stableOwner, _ => true) == ForegroundContext.Unknown, "Locking mid-sample invalidates the result");
+Check(ForegroundContext.Sample(() => true, () => stableOwner, _ => false) == ForegroundContext.Unknown, "Unsupported foreground is not inferred from the last active player");
+Check(ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, ForegroundContext.SpotifyApplication), "Exact Store identity is recognized");
+Check(!ForegroundContext.IsSpotify(null, ForegroundContext.SpotifyApplication) &&
+    !ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, "Spotify.exe") &&
+    !ForegroundContext.IsSpotify("other", ForegroundContext.SpotifyApplication) &&
+    !ForegroundContext.IsSpotify(ForegroundContext.SpotifyFamily, ForegroundContext.SpotifyApplication + "2"), "AUMID alone, image names and near-matches are not trusted");
 Command Parse(string action, string payload, long sequence = 1, string? id = null) => Protocol.ParseCommand(Encoding.UTF8.GetBytes($$"""{"version":1,"type":"command","id":"{{id ?? Guid.NewGuid().ToString()}}","sequence":{{sequence}},"action":"{{action}}","payload":{{payload}}} """));
 using (var corpus = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "youtube-url-cases.json"))))
     foreach (var sample in corpus.RootElement.EnumerateArray())
@@ -97,6 +172,58 @@ var native = """{"version":1,"type":"browser.state","activeTabId":1,"tabs":[{"pl
 Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(native)).GetProperty("tabs").GetArrayLength() == 1, "Native player state");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("\"seek\"", "\"shell\"", StringComparison.Ordinal))), "Native action allowlist");
 Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("\"duration\":60", "\"duration\":-1", StringComparison.Ordinal))), "Negative duration");
+const string routeId = "11111111-2222-4333-8444-555555555555";
+Check(Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command = "seek", position = 1.0 })).Action == "browser.commandFor", "Guarded seek has exact target and position.");
+Check(Parse("browser.navigateFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, key = "right" })).Action == "browser.navigateFor", "Guarded navigation accepted.");
+Reject(() => Parse("browser.commandFor", "{\"sessionId\":\"test:1\",\"command\":\"playPause\"}"), "Guarded route required");
+Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command = "openYoutube" })), "Guarded tab launch forbidden");
+Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command = "playPause", routeId })), "Legacy envelope rejects route field");
+Reject(() => Parse("browser.navigateFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId = "invalid", key = "right" })), "Route UUID format");
+var routedState = native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal).Replace("\"tabId\":1", "\"tabId\":1,\"routeId\":\"" + routeId + "\"", StringComparison.Ordinal);
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState)).GetProperty("tabs")[0].GetProperty("routeId").GetString() == routeId, "Routed state exact route");
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("routeId").ValueKind == JsonValueKind.Null, "Unknown route explicit null");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(native.Replace("browser.state", "browser.routedState", StringComparison.Ordinal))), "Routed state requires route field");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(routedState.Replace("browser.routedState", "browser.state", StringComparison.Ordinal))), "Legacy state shape unchanged");
+foreach (var command in new[] { "seekBack10", "seekForward10" })
+{
+    Check(Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command })).Action == "browser.commandFor", "Fixed guarded relative step accepted");
+    Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command, position = 10 })), "Relative step cannot take absolute position");
+    Reject(() => Parse("browser.commandFor", JsonSerializer.Serialize(new { sessionId = "test:1", routeId, command, delta = 10 })), "Relative step cannot take an arbitrary delta");
+    Reject(() => Parse("browser.command", JsonSerializer.Serialize(new { command })), "Legacy action cannot carry relative intent");
+}
+var stepRouteId = Guid.NewGuid().ToString("D");
+var stepState = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    version = 1,
+    type = "browser.stepState",
+    activeTabId = 1,
+    tabs = new[] {
+    new { platform = "netflix", tabId = 1, routeId, stepReady = true, stepRouteId, title = "Fixture", paused = true, position = 10, duration = 120, ended = false, capabilities = new[] { "seek" } } }
+});
+Check(NativeProtocol.Parse(stepState).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean(), "Negotiated step frame has exact per-tab readiness");
+var stepJson = Encoding.UTF8.GetString(stepState);
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true,", "", StringComparison.Ordinal))), "Readiness is required, not inferred");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepRouteId\":\"" + stepRouteId + "\",", "", StringComparison.Ordinal))), "Generation required even for unready peers");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + stepRouteId + "\"", "null", StringComparison.Ordinal))), "Ready state requires generation");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + stepRouteId + "\"", "\"" + routeId + "\"", StringComparison.Ordinal))), "Relative generation cannot be ordinary route");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true", "\"stepReady\":false", StringComparison.Ordinal))), "Unready state cannot retain generation");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"netflix\"", "\"youtube\"", StringComparison.Ordinal))), "Seek step must belong to Netflix");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal))), "Step readiness requires current route");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"seek\"", "\"playPause\"", StringComparison.Ordinal))), "Step readiness requires seek capability");
+Reject(() => NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("browser.stepState", "browser.routedState", StringComparison.Ordinal))), "Legacy routed frame cannot carry step readiness");
+Check(NativeProtocol.Parse(Encoding.UTF8.GetBytes(stepJson.Replace("\"stepReady\":true", "\"stepReady\":false", StringComparison.Ordinal).Replace("\"" + routeId + "\"", "null", StringComparison.Ordinal).Replace("\"" + stepRouteId + "\"", "null", StringComparison.Ordinal))).GetProperty("tabs")[0].GetProperty("stepReady").GetBoolean() == false, "Unconfirmed route truthfully advertises no step");
+var fixtureRoot = Path.Combine(Path.GetTempPath(), "Synthetic-CurrentUser");
+var officialShell = Path.Combine(fixtureRoot, "Programs", "Stremio", "stremio-shell-ng.exe");
+var stremioProbes = new List<string>();
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, path => { stremioProbes.Add(path); return path == officialShell; }) == officialShell
+    && stremioProbes.SequenceEqual([officialShell]), "Official v5 current-user shell lookup uses a single exact documented path");
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, path => path.EndsWith("stremio.exe", StringComparison.Ordinal)) == null,
+    "The v5 probe does not guess legacy or lookalike names");
+Check(StremioInstall.SelectDefaultShell(null, _ => throw new Exception("Unexpected probe")) == null
+    && StremioInstall.SelectDefaultShell("", _ => throw new Exception("Unexpected probe")) == null
+    && StremioInstall.SelectDefaultShell("relative", _ => throw new Exception("Unexpected probe")) == null,
+    "Missing or relative known-folder roots never probe the working directory");
+Check(StremioInstall.SelectDefaultShell(fixtureRoot, _ => false) == null, "Missing official v5 shell remains unavailable");
 Console.WriteLine($"PASS: {passed} Windows core checks. No desktop input was injected.");
 
 sealed class TestClock : TimeProvider

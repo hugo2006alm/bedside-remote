@@ -36,3 +36,15 @@ test('shared cross-component YouTube URL corpus', async () => {
     else assert.equal(canonicalYoutube(item.url), `https://www.youtube.com/watch?v=${item.videoId}`);
   }
 });
+
+test('guarded native messages use a distinct exact tab/route envelope and legacy rejects the route field', () => {
+  const expectedRouteId = '11111111-2222-4333-8444-555555555555';
+  const base = { version: 1, type: 'browser.routedCommand', id: 'one', tabId: 1, expectedRouteId, command: 'seek', position: 10 };
+  assert.equal(parseNativeCommand(base).expectedRouteId, expectedRouteId);
+  assert.throws(() => parseNativeCommand({ ...base, type: 'browser.command' }));
+  assert.throws(() => parseNativeCommand({ ...base, expectedRouteId: undefined }));
+  assert.throws(() => parseNativeCommand({ ...base, tabId: undefined }));
+  assert.throws(() => parseNativeCommand({ ...base, expectedRouteId: 'private-url' }));
+  assert.throws(() => parseNativeCommand({ ...base, command: 'selectTab', position: undefined }));
+  assert.throws(() => parseNativeCommand({ ...base, command: 'openYoutube', position: undefined }));
+});

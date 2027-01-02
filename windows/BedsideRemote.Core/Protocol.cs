@@ -11,6 +11,8 @@ public static partial class Protocol
     public const int MaxBytes = 65536;
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static readonly string[] BrowserCommands = ["playPause", "seek", "skipIntro", "skipRecap", "nextEpisode", "fullscreen", "subtitles", "audio"];
+    public static readonly string[] RelativeSeekCommands = ["seekBack10", "seekForward10"];
+    public static bool IsRelativeSeek(string command) => RelativeSeekCommands.Contains(command, StringComparer.Ordinal);
     public static void Fields(JsonElement value, params string[] allowed)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new FormatException("Expected an object.");
@@ -25,6 +27,12 @@ public static partial class Protocol
         var text = field.GetString()!;
         if (text.Length is 0 || text.Length > max) throw new FormatException("Text length is invalid.");
         return text;
+    }
+    public static string RouteId(JsonElement value, string key)
+    {
+        var route = Text(value, key, 36);
+        if (!Guid.TryParseExact(route, "D", out var id) || id == Guid.Empty || route != id.ToString("D")) throw new FormatException("Invalid route ID.");
+        return route;
     }
     public static double Number(JsonElement value, string key, double min, double max)
     {
@@ -58,6 +66,13 @@ public static partial class Protocol
                 Number(p, "dx", -1000, 1000); Number(p, "dy", -1000, 1000); break;
             case "app.launch": Fields(p, "appId"); OneOf(Text(p, "appId"), ["youtube", "netflix", "spotify", "stremio", "vlc"]); break;
             case "browser.navigate": Fields(p, "key"); OneOf(Text(p, "key"), ["up", "down", "left", "right", "enter", "escape"]); break;
+            case "browser.navigateFor": Fields(p, "sessionId", "routeId", "key"); Text(p, "sessionId"); RouteId(p, "routeId"); OneOf(Text(p, "key"), ["up", "down", "left", "right", "enter", "escape"]); break;
+            case "browser.commandFor":
+                Fields(p, "sessionId", "routeId", "command", "position"); Text(p, "sessionId"); RouteId(p, "routeId");
+                var guardedName = Text(p, "command"); OneOf(guardedName, [.. BrowserCommands, .. RelativeSeekCommands]);
+                if (guardedName == "seek") Number(p, "position", 0, double.MaxValue);
+                else if (p.TryGetProperty("position", out _)) throw new FormatException("Position only applies to seek.");
+                break;
             case "media.command": Fields(p, "command"); OneOf(Text(p, "command"), ["playPause", "next", "previous", "volumeUp", "volumeDown", "mute", "seekForward", "seekBackward"]); break;
             case "browser.command":
                 Fields(p, "command", "position"); var name = Text(p, "command"); OneOf(name, BrowserCommands);
